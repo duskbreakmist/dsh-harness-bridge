@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local Harness experiment queue for the DSH Desktop Host",
   "license": "UNLICENSED",
   "repository": {

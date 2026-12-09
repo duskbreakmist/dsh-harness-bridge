@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Distinguish pnpm internal package links from direct source checkout links when upgrading.
+
 ## 0.1.1
 
 - Resolve the real test temporary directory on Windows runners without relaxing the runtime path checks.

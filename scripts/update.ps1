@@ -38,9 +38,11 @@ if ($installed -and ([semver]$installed -gt [semver]$target) -and !$AllowDowngra
 $desktop = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
 if ($desktop -and !$env:DSH_HOME) { throw 'Fully quit Desktop before installing.' }
 $linked = Get-Item -LiteralPath (Split-Path $manifest) -ErrorAction SilentlyContinue
-if ($linked.LinkType) {
+$sourceSpec = (Get-Content -Raw -LiteralPath (Join-Path $profileDir 'package.json') | ConvertFrom-Json).dependencies.$package
+if ($sourceSpec -like 'link:*') {
+    if (!$linked.LinkType) { throw 'Configured source link is missing.' }
     $source = (Get-Item -LiteralPath (Split-Path $PSScriptRoot)).FullName
-    if ((Get-Item -LiteralPath $linked.Target).FullName -ne $source) { throw 'Run update.ps1 from the linked checkout.' }
+    if ($linked.ResolveLinkTarget($true).FullName -ne $source) { throw 'Run update.ps1 from the linked checkout.' }
     $origin = git -C $source remote get-url origin
     if ($LASTEXITCODE -or $origin -notin @("https://github.com/$repo","https://github.com/$repo.git","git@github.com:$repo.git")) { throw 'Unexpected origin.' }
     $dirty = git -C $source status --porcelain
