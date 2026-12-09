@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { childTool, readResult } from './child.mjs'
-import { createController } from './index.mjs'
+import { registerUpdates, newer } from './updates.mjs'
+import { traceTurn } from './trace.mjs'
+import { createController, prepareRoot } from './index.mjs'
 import { checkDirectory, openDirectory } from './paths.mjs'
 import { parseRequest, processOne } from './queue.mjs'
 
@@ -203,17 +205,21 @@ test('result requires the matching completed turn and only returns final public 
 test('native tool binds parent identity, checks quotas and rejects lateral or recursive delegation', async t => {
   const { root } = await setup(t)
   const agents = new Map()
-  const workspace = { workspaceId: 'w', sessionIds: [], path: root }
+  const spaces = new Map()
   const ctx = {
-    agents, workspaceController: { create: () => ({ workspace }) }, workspaceRegistry: { get: () => workspace },
-    workingDirectory: { get: () => root },
+    agents, workspaceController: { create: ({ path }) => {
+      if (!spaces.has(path)) spaces.set(path, { workspaceId: path, sessionIds: [], path })
+      return { workspace: spaces.get(path) }
+    } }, workspaceRegistry: spaces,
+    workingDirectory: { get: session => session.path },
     permissionPresets: { resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
       set() {}, current: () => 'workspace-write' },
     sessionController: {
-      create() {
+      create({ workspaceId }) {
+        const workspace = spaces.get(workspaceId)
         const sessionId = 'session-' + randomUUID()
         workspace.sessionIds.push(sessionId)
-        agents.set(sessionId, { session: { events: [], snapshotEvents() { return this.events } } })
+        agents.set(sessionId, { session: { path: workspaceId, events: [], snapshotEvents() { return this.events } } })
         return { sessionId }
       },
       state: () => ({ pendingInput: [], queue: [], running: false }),
@@ -228,7 +234,10 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
       },
     },
   }
-  const dispatch = createController(ctx, await openDirectory(root))
+  const experiment = await openDirectory(root)
+  await assert.rejects(prepareRoot(experiment, root), /overlapping/)
+  const blind = await prepareRoot(experiment)
+  const dispatch = createController(ctx, experiment, blind)
   const tool = childTool(dispatch, signal())
   const make = async op => agents.get((await dispatch(parseRequest(bytes({ op })), signal())).sessionId)
   const parent = await make('create_parent')
@@ -240,11 +249,18 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
     assert.equal((await invoke(parent, args)).status, 'error')
   }
   assert.equal(agents.size, 3)
-  const first = await invoke(parent, { op: 'run', text: 'one' })
+  for (const folder of ['../bad', 'C:/tmp', 'CON', '.git', 'a/b', '']) {
+    assert.equal((await invoke(parent, { op: 'create', folder })).status, 'error')
+  }
+  const first = await invoke(parent, { op: 'run', text: 'one', folder: 'case1' })
+  assert.equal(first.workspace, join(blind.directory, 'case1'))
+  assert.deepEqual(await readdir(first.workspace), [])
+  assert.equal((await invoke(parent, { op: 'create', folder: 'case1' })).status, 'error')
+  assert.equal((await invoke(parent, { op: 'trace', sessionId: first.sessionId })).turn, 1)
   assert.equal(first.reply, 'one')
   const { sessionId } = first
   await assert.rejects(invoke(agents.get(sessionId), { op: 'create' }), /not authorized/)
-  for (const op of ['status', 'cancel', 'result', 'send']) {
+  for (const op of ['status', 'cancel', 'result', 'send', 'trace']) {
     const args = op === 'send' ? { op, sessionId, text: 'x' } : { op, sessionId }
     assert.match((await invoke(other, args)).error, /not your child/)
   }
@@ -258,4 +274,46 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   const stopped = new AbortController()
   stopped.abort()
   await assert.rejects(tool.execute({ op: 'create' }, { agent: other, signal: stopped.signal }), /abort/i)
+})
+
+test('trace pages are bounded and do not export tool arguments, bodies, or other turns', () => {
+  const events = []
+  const add = (type, data) => events.push({ type, data, time: events.length * 10, seq: events.length })
+  add('turn/start', { turn: 1 })
+  for (let i = 0; i < 41; i++) {
+    add('tool/call', { callId: i, name: 'write', arguments: 'private' })
+    add('tool/result', { message: { toolCallId: i, content: 'private', isError: i === 0 } })
+  }
+  add('turn/end', { reason: { kind: 'completed' } })
+  add('turn/start', { turn: 2 })
+  const a = traceTurn(events, 1)
+  assert.equal(a.failed, 1)
+  assert.equal(a.timing.call_ms, 410)
+  assert.equal(a.nextOffset, 40)
+  assert.equal(traceTurn(events, 1, 40).events.length, 1)
+  assert.equal(traceTurn(events).turn, 2)
+  assert.equal(JSON.stringify(a).includes('private'), false)
+  assert.throws(() => parseRequest(bytes({ op: 'trace', sessionId: 'session-' + randomUUID(), offset: -1 })))
+})
+
+test('update requires explicit approval of a stable newer release', async () => {
+  assert.equal(newer('0.10.0', '0.9.9'), true)
+  assert.throws(() => newer('3.0.0-rc', '0.1.0'))
+  let handler, selected = [], target = '99.0.0', count = 0
+  const host = {
+    commands: { register: c => { handler = c.handler } },
+    userQuestions: { ask: async () => ({ answers: [{ id: 'bridge-update', selected }] }) },
+  }
+  registerUpdates(host, async () => target, async () => { count++ })
+  const invoke = () => handler({ rawInput: '', signal: signal(), agent: {} })
+  await invoke()
+  selected = ['暂不更新']
+  await invoke()
+  assert.equal(count, 0)
+  selected = ['立即更新']
+  await invoke()
+  assert.equal(count, 1)
+  target = '0.0.1'
+  await invoke()
+  assert.equal(count, 1)
 })

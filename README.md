@@ -18,7 +18,7 @@
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.2.0.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.3.1.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -39,12 +39,12 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.2.0.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.3.1.tgz).Path
 ```
 
 ## 选择工作区
 
-创建一个专用工作区和一个同级队列目录。使用真实本地路径，避免网络共享、符号链接和目录联接。两个目录及父目录只允许可信用户访问。插件未配置时保持闲置。
+创建一个专用工作区和一个同级队列目录。使用真实本地路径，避免网络共享、符号链接和目录联接。两个目录及父目录只允许可信用户访问。未配置时不会启动会话队列。
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'DshBridge/experiment'
@@ -61,6 +61,10 @@ $env:DSH_HARNESS_EXPERIMENT_ROOT = $root
     experimentRoot: 'D:/Private/DshBridge/experiment'
 ```
 
+## 独立盲测工作区
+
+每个子对话都会创建空目录并将它注册成自己的 DSH 工作区。默认根为 `<experimentRoot>.blind`，与父工作区、控制队列并列。可在上方 config 下增加 `blindRoot: 'D:/Private/DshBridge/trials'`，指定一个已存在、与前两者互不包含的可信本地目录。新目录名由父对话传 folder 或自动生成。禁止复用目录。没有跨目录读权限隔离保证，强保密测试请用隔离账号或虚拟机。详见 [Agent 指南](AGENT.md)。
+
 ## 从脚本操作桌面会话
 
 在克隆的仓库根目录执行。对话通常在第一条消息后出现在工作区中。首条测试会使用 Desktop 配置的模型并产生相应费用。
@@ -72,6 +76,7 @@ $id = $r.value.sessionId
 '仅回复 OK' | node ./native_client.mjs send $id -
 node ./native_client.mjs status $id
 node ./native_client.mjs result $id
+node ./native_client.mjs trace $id
 # 当前轮次结束后，用 UTF-8 文件续聊
 node ./native_client.mjs send $id ./task.txt
 # 如需取消当前轮次
@@ -82,12 +87,14 @@ node ./native_client.mjs cancel $id
 
 ## 更新与回退
 
-使用语义化版本和同名 Git 标签。稳定包采用固定的 `vX.Y.Z` 标签和 SHA256SUMS。检查更新可保持桌面运行，安装或回退前须完全退出。脚本不会定时更新，也不依赖桌面市场的版本检查。
+**DSH 内检查更新**　从本地 Git 仓库目录链接安装时，在桌面聊天输入框运行 `/bridge-update`。发现新版后点击「立即更新」或「暂不更新」。更新成功后完全退出并重新打开 DSH，再执行同一命令核对加载版本。按钮出现在聊天确认卡中，不在插件市场。查询使用 GitHub CLI，更新需要 Git、官方仓库 HTTPS origin、干净 main 分支、同一 DSH 兼容版本和可快进历史。不会重置本地修改，也不会自动重启。请先结束实验。
+
+压缩包或非 Git 安装请使用以下外部更新脚本。使用语义化版本和同名 Git 标签。稳定包采用固定的 `vX.Y.Z` 标签和 SHA256SUMS。检查更新可保持桌面运行，安装或回退前须完全退出。脚本不会定时更新，也不依赖桌面市场的版本检查。
 
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.2.0 -Reinstall
+./scripts/update.ps1 -Tag v0.3.1 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -105,7 +112,7 @@ node ./native_client.mjs cancel $id
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.2.0.tgz
+node scripts/check-package.mjs harness-dsh-native-0.3.1.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

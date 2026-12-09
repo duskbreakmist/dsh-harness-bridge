@@ -11,7 +11,7 @@ import { maxInputBytes, parseRequest } from './queue.mjs'
 
 const maxResponseBytes = 1024 * 1024
 const unknownOutcome = 'Unknown outcome. Request can still execute. Inspect response before retrying.'
-const operations = new Set(['create', 'create_parent', 'result', 'status', 'send', 'cancel'])
+const operations = new Set(['create', 'create_parent', 'result', 'trace', 'status', 'send', 'cancel'])
 
 async function readResponse(path) {
   const before = await lstat(path, { bigint: true })
@@ -91,7 +91,7 @@ async function main() {
   const [op, sessionId, file, ...extra] = process.argv.slice(2)
   if (!operations.has(op) || extra.length || (['create', 'create_parent'].includes(op)) !== (sessionId === undefined) ||
     (op === 'send') !== (file !== undefined) || sessionId === '' || file === '') {
-    throw Error('Usage: dsh-harness create | create_parent | result ID | status ID | send ID FILE | cancel ID (use - for stdin)')
+    throw Error('Usage: dsh-harness create | create_parent | result ID | trace ID | status ID | send ID FILE | cancel ID (use - for stdin)')
   }
   const root = process.env.DSH_HARNESS_EXPERIMENT_ROOT
   if (!root) throw Error('Set DSH_HARNESS_EXPERIMENT_ROOT first')

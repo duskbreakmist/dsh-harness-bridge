@@ -1,8 +1,10 @@
-import { realpath } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { mkdir, realpath } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { traceTurn } from './trace.mjs'
+import { registerUpdates } from './updates.mjs'
 import { randomUUID } from 'node:crypto'
 import { childTool, readResult } from './child.mjs'
-import { startQueue } from './queue.mjs'
+import { startQueue, validFolder } from './queue.mjs'
 import { checkDirectory, openDirectory, openQueue, Refusal } from './paths.mjs'
 
 const sessionIdPattern = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -16,17 +18,19 @@ function acceptedPreset(permissions) {
   return preset?.sandbox === 'workspace-write' && preset.approval === 'ask'
 }
 
-export function createController(ctx, experiment) {
+export function createController(ctx, experiment, blindRoot) {
   const parents = new WeakMap()
   const owners = new Map()
   const requests = new Map()
   const sessionIds = new Map()
   const { agents, permissionPresets, sessionController, workingDirectory, workspaceController, workspaceRegistry } = ctx
-  const root = experiment.directory
 
   async function checkSession(sessionId) {
-    const workspaceId = sessionIds.get(sessionId)
-    if (!workspaceId) throw new Refusal('unknown session')
+    const binding = sessionIds.get(sessionId)
+    if (!binding) throw new Refusal('unknown session')
+    const { workspaceId, directory } = binding
+    await checkDirectory(directory)
+    const root = directory.directory
     const workspace = workspaceRegistry.get(workspaceId)
     const agent = agents.get(sessionId)
     if (!agent || !workspace?.sessionIds?.includes(sessionId) || relative(root, workspace.path) !== '') {
@@ -64,18 +68,31 @@ export function createController(ctx, experiment) {
       } else if (!parent.children.has(request.sessionId)) throw new Refusal('not your child')
       if (request.op === 'send' && parent.sent >= 8) throw new Refusal('send limit reached')
     }
+    if (!parent && request.folder !== undefined) throw new Refusal('folder requires parent tool')
     if (request.op === 'create' || request.op === 'create_parent') {
       if (sessionIds.size >= 64) throw new Refusal('session limit reached')
       if (!acceptedPreset(permissionPresets)) throw new Refusal('workspace-write preset requires approval policy ask')
-      const reply = await workspaceController.create({ path: root })
+      let directory = experiment
+      if (parent) {
+        if (!blindRoot) throw new Refusal('blind root unavailable')
+        await checkDirectory(blindRoot)
+        const name = request.folder ?? ('trial-' + randomUUID())
+        if (!validFolder(name)) throw new Refusal('invalid new folder name')
+        const target = join(blindRoot.directory, name)
+        // 独占创建，拒绝复用已有目录和链接。失败后保留现场，不自动删除。
+        try { await mkdir(target, { mode: 0o700 }) } catch { throw new Refusal('folder already exists or is unavailable') }
+        await checkDirectory(blindRoot)
+        directory = await openDirectory(target)
+      }
+      const reply = await workspaceController.create({ path: directory.directory })
       const { workspaceId, path } = reply.workspace
-      if (!workspaceId || relative(root, path) !== '') throw new Refusal('unexpected workspace')
-      await checkDirectory(experiment)
+      if (!workspaceId || relative(directory.directory, path) !== '') throw new Refusal('unexpected workspace')
+      await checkDirectory(directory)
       signal.throwIfAborted()
       // 未提供会话 ID，Host 会创建新会话。插件仅认可本进程记住的会话。
       const { sessionId } = await sessionController.create({ workspaceId })
       if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) || sessionIds.has(sessionId)) throw new Refusal('unexpected session ID')
-      sessionIds.set(sessionId, workspaceId)
+      sessionIds.set(sessionId, { workspaceId, directory })
       try {
         const session = await checkSession(sessionId)
         permissionPresets.set(session, 'workspace-write')
@@ -91,7 +108,7 @@ export function createController(ctx, experiment) {
       } else if (request.op === 'create_parent') {
         parents.set(agents.get(sessionId).session, { id: sessionId, children: new Set(), created: 0, sent: 0 })
       }
-      return { sessionId }
+      return parent ? { sessionId, workspace: directory.directory } : { sessionId }
     }
 
     const live = await checkSession(request.sessionId)
@@ -100,6 +117,7 @@ export function createController(ctx, experiment) {
     signal.throwIfAborted()
     if (request.op === 'cancel') return await sessionController.cancel(sessionRef)
     const state = await sessionController.state(sessionRef, signal)
+    if (request.op === 'trace') return traceTurn(live.snapshotEvents(), request.turn, request.offset)
     if (request.op === 'result') return readResult(live, requests.get(request.sessionId), state)
     if (request.op === 'status') {
       return {
@@ -133,7 +151,25 @@ export function createController(ctx, experiment) {
   }
 }
 
+export async function prepareRoot(experiment, configured) {
+  const path = configured ?? (experiment.directory + '.blind')
+  if (!configured) {
+    try { await mkdir(path, { mode: 0o700 }) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+  }
+  const blind = await openDirectory(path)
+  for (const other of [experiment.directory, experiment.directory + '.dsh-harness-queue']) {
+    for (const [a, b] of [[other, blind.directory], [blind.directory, other]]) {
+      const rel = relative(a, b)
+      if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) throw new Refusal('overlapping roots')
+    }
+  }
+  return blind
+}
+
 export default function apply(ctx, config = {}) {
+  ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
   const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
   if (!configured) return
   ctx.inject(serviceNames, (host) => {
@@ -144,7 +180,8 @@ export default function apply(ctx, config = {}) {
         // 队列与实验目录并排，避免被实验会话的工作区写权限覆盖。
         const queue = await openQueue(experiment)
         if (!stop.signal.aborted) {
-          const execute = createController(host, experiment)
+          const blindRoot = await prepareRoot(experiment, config.blindRoot)
+          const execute = createController(host, experiment, blindRoot)
           host.tools.register(childTool(execute, stop.signal), {
             when: ({ agent }) => execute.isParent(agent?.session),
           })

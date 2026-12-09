@@ -10,10 +10,16 @@ const sessionId = new RegExp('^session-' + uuid + '$')
 const operations = {
   create: ['op'],
   create_parent: ['op'],
+  trace: ['op', 'sessionId'],
   result: ['op', 'sessionId'],
   status: ['op', 'sessionId'],
   send: ['op', 'sessionId', 'text'],
   cancel: ['op', 'sessionId'],
+}
+
+export function validFolder(name) {
+  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name) &&
+    !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(name)
 }
 
 export function parseRequest(input) {
@@ -25,7 +31,15 @@ export function parseRequest(input) {
     throw new Refusal('invalid UTF-8 JSON')
   }
   const expected = request && typeof request.op === 'string' && Object.hasOwn(operations, request.op) && operations[request.op]
-  if (!expected || Object.keys(request).length !== expected.length || !expected.every(key => Object.hasOwn(request, key))) {
+  if (request?.op === 'trace') {
+    for (const key of ['turn', 'offset']) {
+      if (!Object.hasOwn(request, key)) continue
+      if (!Number.isSafeInteger(request[key]) || request[key] < (key === 'turn' ? 1 : 0)) throw new Refusal('invalid trace range')
+    }
+  }
+  if (request?.op === 'create' && Object.hasOwn(request, 'folder') && !validFolder(request.folder)) throw new Refusal('invalid new folder name')
+  const optional = request?.op === 'trace' ? ['turn', 'offset'] : request?.op === 'create' ? ['folder'] : []
+  if (!expected || Object.keys(request).some(key => !expected.includes(key) && !optional.includes(key)) || !expected.every(key => Object.hasOwn(request, key))) {
     throw new Refusal('unsupported operation or fields')
   }
   if (expected.includes('sessionId') && (typeof request.sessionId !== 'string' || !sessionId.test(request.sessionId))) {
