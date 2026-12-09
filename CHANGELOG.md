@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Support DSH Web 0.2.1-rc.2, including session state, pending messages, and waits on hosts that predate `session/state`.
+- Keep support for DSH 0.2.2-rc.5 and accept both tested host versions in the desktop installer and updater.
+
 ## 0.7.0
 
 - Create ordinary Desktop sessions from the CLI or queue in a registered workspace or fresh trial directory, with an optional session-local model and reasoning effort.

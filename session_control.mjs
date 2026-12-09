@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Refusal } from './paths.mjs'
 import { parseRequest } from './queue.mjs'
-import { readSessionHistory } from './session_read.mjs'
+import { readSessionHistory, readSessionState } from './session_read.mjs'
 import { maxWaitMs, waitForSession } from './session_wait.mjs'
 
 const sessionIdPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -87,7 +87,7 @@ export async function controlSession(host, request, signal, requestId = randomUU
       const receipt = await host.sessionController.updateQueue({ ...ref, itemId: request.itemId, action })
       return { ...ref, status: receipt.accepted ? 'ok' : 'not_accepted', itemId: request.itemId, accepted: !!receipt.accepted }
     }
-    const state = await host.sessionController.state(ref, signal)
+    const state = await readSessionState(host, ref, signal)
     const summary = { ...ref, status: 'ok', active: state.active, running: state.running, cursor: state.cursor,
       queued: state.queue?.length ?? null, pendingInput: state.pendingInput.length }
     if (op !== 'inspect') return summary

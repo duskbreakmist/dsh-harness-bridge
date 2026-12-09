@@ -49,7 +49,9 @@ async function upgrade(target, signal) {
   const sha = await git('rev-parse', '--verify', 'FETCH_HEAD^{commit}')
   if (!/^[0-9a-f]{40}$/.test(sha)) throw Error('invalid commit')
   const pkg = JSON.parse(await git('show', sha + ':package.json'))
-  if (pkg.name !== installed.name || pkg.version !== target || pkg.engines?.dsh !== installed.engines.dsh) throw Error('incompatible package')
+  const supported = new Set((pkg.engines?.dsh ?? '').split('||').map(version => version.trim()))
+  if (pkg.name !== installed.name || pkg.version !== target ||
+      !installed.engines.dsh.split('||').every(version => supported.has(version.trim()))) throw Error('incompatible package')
   await verify()
   await git('merge', '--ff-only', sha)
   if (await git('rev-parse', 'HEAD') !== sha) throw Error('unexpected checkout')

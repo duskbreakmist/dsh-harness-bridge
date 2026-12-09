@@ -49,7 +49,8 @@ if ($sourceSpec -like 'link:*') {
     git -C $source fetch origin "refs/tags/$Tag" --no-tags
     if ($LASTEXITCODE) { throw 'Cannot fetch release.' }
     $next = git -C $source show FETCH_HEAD:package.json | ConvertFrom-Json
-    if ($LASTEXITCODE -or $next.version -cne $target -or $next.name -cne $package -or $next.engines.dsh -cne $version) { throw 'Invalid target.' }
+    if ($LASTEXITCODE -or $next.version -cne $target -or $next.name -cne $package -or
+        (([string]$next.engines.dsh -split '\|\|').Trim() -cnotcontains $version)) { throw 'Invalid target.' }
     git -C $source merge --ff-only FETCH_HEAD
     if ($LASTEXITCODE -or (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $target) { throw 'Linked update incomplete.' }
     Write-Output "Updated linked checkout to $Tag. Run scripts/reload-local.ps1 if Desktop is open."
@@ -71,7 +72,8 @@ $download = Join-Path $staging $name
 if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch.' }
 if ($asset[0].digest -and $asset[0].digest -ne "sha256:$expected") { throw 'GitHub digest mismatch.' }
 $pkg = tar -xOf $download package/package.json | ConvertFrom-Json
-if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -cne $target -or $pkg.engines.dsh -cne $version) {
+if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -cne $target -or
+    (([string]$pkg.engines.dsh -split '\|\|').Trim() -cnotcontains $version)) {
     throw 'Package identity or exact DSH version mismatch.'
 }
 & (Join-Path $PSScriptRoot 'install-local.ps1') -Archive $download -Sha256 $expected -AllowDowngrade:$AllowDowngrade

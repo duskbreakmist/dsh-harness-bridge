@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { childTool, readResult } from './child.mjs'
 import { registerUpdates, newer } from './updates.mjs'
-import { registerSessionRead } from './session_read.mjs'
+import { readSessionState, registerSessionRead } from './session_read.mjs'
 import { registerSessionControl } from './session_control.mjs'
 import { registerEffortCommand, registerSessionModel } from './model_selection.mjs'
 import { bindingStore } from './bindings.mjs'
@@ -30,6 +30,31 @@ async function setup(t) {
 }
 
 const bytes = value => Buffer.from(JSON.stringify(value))
+
+test('reads pending input and inbox state when the Web Host predates session/state', async () => {
+  const sessionId = 'session-' + randomUUID()
+  const header = { cwd: 'experiment' }
+  const frame = (agentId, event) => ({ frame: { agentId, event } })
+  let disposed = false
+  const host = {
+    sessionController: {}, agents: new Map(),
+    sessionQuery: { observeSession: async () => ({ header, cursor: 8, [Symbol.dispose]() { disposed = true } }) },
+    typertGateway: { pendingRemoteEvents: new Map([
+      [1, frame(sessionId, 'user-questions/request')], [2, frame(sessionId, 'user-questions/request')],
+      [3, frame('other-session', 'approval/request')],
+    ]) },
+  }
+  assert.deepEqual(await readSessionState(host, { sessionId }, signal()), {
+    cursor: 8, active: false, running: false, queue: null, pendingInput: ['question'],
+  })
+  assert.equal(disposed, true)
+  const message = { id: 'pending-item', source: { kind: 'user', rpcId: randomUUID() }, content: [{ type: 'text', text: 'pending' }] }
+  host.agents.set(sessionId, { session: { header, seq: 12 }, status: 'running', inbox: { nextTurn: [message], nextStep: [] } })
+  assert.deepEqual(await readSessionState(host, { sessionId }, signal()), {
+    cursor: 11, active: true, running: true, pendingInput: ['question'],
+    queue: [{ id: message.id, rpcId: message.source.rpcId, placement: 'queued', content: message.content }],
+  })
+})
 
 function sessionReadFixture(observeSession) {
   const agent = { session: { id: 'session-' + randomUUID() } }

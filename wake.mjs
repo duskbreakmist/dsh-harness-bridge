@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { readResult } from './child.mjs'
+import { readSessionState } from './session_read.mjs'
 
 // 只在会话结束、恢复或投递后的竞态窗口检查。等待期间不调用模型。
 export function installWakeups({ host, signal, watches, owners, requests, serialize, checkSession, save, permitted }) {
   const timers = new Map()
   const idle = state => !state.running && state.queue?.length === 0 && state.pendingInput?.length === 0
-  const stateOf = sessionId => host.sessionController.state({ sessionId }, signal)
+  const stateOf = sessionId => readSessionState(host, { sessionId }, signal)
 
   function schedule(id, ms = 100) {
     if (signal.aborted || !watches.has(id) || timers.has(id)) return

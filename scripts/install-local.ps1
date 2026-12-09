@@ -38,7 +38,7 @@ $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvar
 if ($Sha256 -and $hash -ne $Sha256) { throw 'Checksum mismatch.' }
 $pkg = tar -xOf $Archive package/package.json | ConvertFrom-Json
 if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -notmatch '^\d+\.\d+\.\d+$' -or
-    $pkg.engines.dsh -cne $version -or $pkg.dsh.bundle.patch -cne './cordis.patch.yml') {
+    (([string]$pkg.engines.dsh -split '\|\|').Trim() -cnotcontains $version) -or $pkg.dsh.bundle.patch -cne './cordis.patch.yml') {
     throw 'Unexpected package or incompatible DSH version.'
 }
 $metadata = Get-Content -LiteralPath $profileJson -Raw | ConvertFrom-Json

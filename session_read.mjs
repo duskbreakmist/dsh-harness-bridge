@@ -4,6 +4,45 @@ const sessionIdPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const requestIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const textLimit = 64 * 1024
 
+export async function readSessionState(host, ref, signal) {
+  if (typeof host.sessionController.state === 'function') return await host.sessionController.state(ref, signal)
+
+  // DSH 0.2.1-rc.2 exposes the same live data through its agent and gateway services.
+  const { sessionId } = ref
+  signal.throwIfAborted()
+  let agent = host.agents.get(sessionId)
+  let cursor
+  if (!agent) {
+    try {
+      using observation = await host.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
+      signal.throwIfAborted()
+      if (observation.header.cwd === undefined) throw sessionNotFound()
+      cursor = observation.cursor
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') throw sessionNotFound()
+      throw error
+    }
+    agent = host.agents.get(sessionId)
+  }
+  const pendingInput = new Set()
+  for (const { frame } of host.typertGateway.pendingRemoteEvents.values()) {
+    if (frame.agentId !== sessionId) continue
+    pendingInput.add(frame.event === 'approval/request' ? 'approval' : frame.event === 'user-questions/request' ? 'question' : 'other')
+  }
+  if (!agent) return { cursor, active: false, running: false, queue: null, pendingInput: [...pendingInput] }
+  if (agent.session.header.cwd === undefined) throw sessionNotFound()
+  const item = (message, placement) => ({ id: message.id, placement, content: message.content,
+    rpcId: message.source.kind === 'user' ? message.source.rpcId : undefined })
+  return { cursor: agent.session.seq - 1, active: true, running: agent.status === 'running', pendingInput: [...pendingInput], queue: [
+    ...agent.inbox.nextTurn.map(message => item(message, 'queued')),
+    ...agent.inbox.nextStep.map(message => item(message, message.source.kind === 'user' ? 'steering' : 'context')),
+  ] }
+}
+
+function sessionNotFound() {
+  return Object.assign(Error('session unavailable'), { code: 'session/not-found' })
+}
+
 function readTurn(rows, turn, offset, projection) {
   const starts = rows.filter(event => event.type === 'turn/start')
   const index = turn === undefined ? starts.length - 1 : starts.findIndex(event => event.data.turn === turn)

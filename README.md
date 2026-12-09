@@ -2,18 +2,21 @@
 
 **[新 Agent 从这里开始](AGENT.md)**，内含可复制的父对话提示词、命令、工具参数和异常处理。用 `create_parent` 显式开启委派，父对话可直接调用 `bridge_child` 创建子对话、续聊并读取最终答复，无需中转脚本。
 
-从本机脚本创建 DeepSeek Harness 桌面对话，发送任务，查看执行状态，或取消当前轮次。对话由 Desktop Host 创建，可以在桌面侧栏打开并查看实时回复。插件不会抢占焦点。
+从脚本创建 DeepSeek Harness 对话，发送任务，查看执行状态或取消当前轮次。对话由 DSH Host 创建，可以在桌面或网页版侧栏打开并查看实时回复。
 
-这是独立社区插件。首版适配 DSH Desktop **0.2.2-rc.5** 和 Node.js 24。无运行时 npm 依赖，不监听网络端口。仅在可信的单用户电脑使用。
+这是独立社区插件。兼容 DSH **0.2.1-rc.2** 与 **0.2.2-rc.5**，需要 Node.js 24。插件无运行时 npm 依赖，不监听网络端口。仅在可信的单用户 DSH Host 上使用。
 
 ## npm 安装
 
-用 DSH 命令把插件安装到 Desktop profile，再按下文设置实验根。命令行或 MCP 客户端也可单独安装同一 npm 包，并连接到已配置的 Desktop。
+在 DSH 的「添加插件」输入 `harness-dsh-native@0.7.1`，或在运行 DSH Host 的机器上安装到对应 profile。命令行和 MCP 客户端可单独安装同一 npm 包。
 
 ```powershell
-dsh plugin --profile desktop add harness-dsh-native@0.7.0
-npm install --global harness-dsh-native@0.7.0
+dsh plugin --profile desktop add harness-dsh-native@0.7.1
+dsh plugin --profile web add harness-dsh-native@0.7.1
+npm install --global harness-dsh-native@0.7.1
 ```
+
+网页版的实验目录和文件队列位于运行 DSH Host 的服务器。用该服务器上的路径设置 `DSH_HARNESS_EXPERIMENT_ROOT`，或在 Web profile 的 `cordis.patch.yml` 中覆盖 `experimentRoot`，然后重启对应 Web Host。外部 CLI/MCP 也要能访问同一个本地队列。
 
 ## 本地目录安装
 
@@ -27,7 +30,7 @@ npm install --global harness-dsh-native@0.7.0
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.7.0.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.7.1.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -48,7 +51,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.7.0.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.7.1.tgz).Path
 ```
 
 ## 选择工作区
@@ -177,7 +180,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.7.0 -Reinstall
+./scripts/update.ps1 -Tag v0.7.1 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -195,7 +198,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.7.0.tgz
+node scripts/check-package.mjs harness-dsh-native-0.7.1.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

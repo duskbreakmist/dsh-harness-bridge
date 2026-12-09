@@ -5,7 +5,7 @@ import { bindingStore } from './bindings.mjs'
 import { registerSkill } from './skill.mjs'
 import { traceTurn } from './trace.mjs'
 import { registerUpdates } from './updates.mjs'
-import { readSessionHistory, registerSessionRead } from './session_read.mjs'
+import { readSessionHistory, readSessionState, registerSessionRead } from './session_read.mjs'
 import { controlOperations, controlSession, registerSessionControl } from './session_control.mjs'
 import { readModelCatalog, registerEffortCommand, registerSessionModel, sessionModel, setEffort, validateSelection } from './model_selection.mjs'
 import { randomUUID } from 'node:crypto'
@@ -16,7 +16,7 @@ import { checkDirectory, containsDirectory, openDirectory, openExternalWorkspace
 const sessionIdPattern = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const serviceNames = [
   'tools', 'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
-  'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm', 'sessionQuery',
+  'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm', 'sessionQuery', 'typertGateway',
 ]
 
 function acceptedPreset(permissions) {
@@ -293,7 +293,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
       if (request.op === 'dismiss') return { dismissed: removed }
       return await sessionController.cancel(sessionRef)
     }
-    const state = await sessionController.state(sessionRef, signal)
+    const state = await readSessionState(ctx, sessionRef, signal)
     if (request.op === 'trace') return traceTurn(live.snapshotEvents(), request.turn, request.offset)
     if (request.op === 'result') return readResult(live, requests.get(request.sessionId), state)
     if (request.op === 'status') {
@@ -364,7 +364,7 @@ export default function apply(ctx, config = {}) {
   ctx.inject(['skills'], host => registerSkill(host))
   ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
   ctx.inject(['tools', 'agents', 'sessionQuery'], host => registerSessionRead(host))
-  ctx.inject(['tools', 'agents', 'sessionController', 'sessionQuery', 'workspaceRegistry', 'workspaceController'],
+  ctx.inject(['tools', 'agents', 'sessionController', 'sessionQuery', 'workspaceRegistry', 'workspaceController', 'typertGateway'],
     host => registerSessionControl(host, () => ordinary))
   ctx.inject(['commands', 'agents', 'llm'], host => registerEffortCommand(host))
   ctx.inject(['tools', 'agents', 'llm', 'sessionController'], host => registerSessionModel(host))
