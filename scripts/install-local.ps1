@@ -57,7 +57,7 @@ $next = $prior
 if ($matchesOld.Count -eq 1) {
     $value = $matchesOld[0].Groups[1].Value
     $next = $prior.Replace($matchesOld[0].Value, "- id: harness-dsh-native" + [Environment]::NewLine + "  config:" + [Environment]::NewLine + "    experimentRoot: $value")
-} elseif ($matchesOld.Count -gt 1 -or $prior -match '(?m)^\s{2,}- id: harness-dsh-native\s*$') {
+} elseif ($matchesOld.Count -gt 1 -or $prior -match '(?m)^[ \t]{2,}- id: harness-dsh-native[ \t]*\r?$') {
     throw 'Ambiguous manual registration. Check the desktop patch before installing.'
 }
 if ($Workspace) {

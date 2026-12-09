@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- Fix reinstallation when the Desktop profile patch contains a blank line before the plugin settings.
+
 ## 0.6.0
 
 - Control ordinary DSH conversations by session ID and read history directly. Includes queued sends, continuation, current-turn cancellation, text and tool timings.
