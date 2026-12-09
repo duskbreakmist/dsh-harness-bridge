@@ -1,5 +1,7 @@
 # DSH Harness Bridge
 
+**[新 Agent 从这里开始](AGENT.md)**，内含可复制的父对话提示词、命令、工具参数和异常处理。用 `create_parent` 显式开启委派，父对话可直接调用 `bridge_child` 创建子对话、续聊并读取最终答复，无需中转脚本。
+
 从本机脚本创建 DeepSeek Harness 桌面对话，发送任务，查看执行状态，或取消当前轮次。对话由 Desktop Host 创建，可以在桌面侧栏打开并查看实时回复。插件不会抢占焦点。
 
 这是独立社区插件。首版适配 DSH Desktop **0.2.2-rc.5** 和 Node.js 24。无运行时 npm 依赖，不监听网络端口。仅在可信的单用户电脑使用。
@@ -16,7 +18,7 @@
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.1.2.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.2.0.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -37,7 +39,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.1.2.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.2.0.tgz).Path
 ```
 
 ## 选择工作区
@@ -69,13 +71,14 @@ if (!$r.ok -or !$r.value.sessionId) { throw '会话创建未确认' }
 $id = $r.value.sessionId
 '仅回复 OK' | node ./native_client.mjs send $id -
 node ./native_client.mjs status $id
+node ./native_client.mjs result $id
 # 当前轮次结束后，用 UTF-8 文件续聊
 node ./native_client.mjs send $id ./task.txt
 # 如需取消当前轮次
 node ./native_client.mjs cancel $id
 ```
 
-客户端也提供 `dsh-harness` 可执行入口。每个命令返回一行 JSON。成功包含 `ok`、`value` 和请求 `id`，失败返回非零退出码。send 接受普通文本，包含封装字段的 JSON 上限 32 KiB。accepted 表示已受理，结果在 UI 查看。status 的 active 指会话驻留，running 指任务运行。取消当前轮次不会回滚文件或保证外部作业终止。没有无损暂停，也不会接管旧聊天。
+客户端也提供 `dsh-harness` 可执行入口。每个命令返回一行 JSON。成功包含 `ok`、`value` 和请求 `id`，失败返回非零退出码。send 接受普通文本，包含封装字段的 JSON 上限 32 KiB。accepted 表示已受理，用 result 查询对应轮次，或在 UI 查看。status 的 active 指会话驻留，running 指任务运行。取消当前轮次不会回滚文件或保证外部作业终止。没有无损暂停，也不会接管旧聊天。
 
 ## 更新与回退
 
@@ -84,7 +87,7 @@ node ./native_client.mjs cancel $id
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.1.2 -Reinstall
+./scripts/update.ps1 -Tag v0.2.0 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -102,7 +105,7 @@ node ./native_client.mjs cancel $id
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.1.2.tgz
+node scripts/check-package.mjs harness-dsh-native-0.2.0.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

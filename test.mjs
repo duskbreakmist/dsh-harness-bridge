@@ -4,6 +4,7 @@ import { link, mkdir, mkdtemp, realpath, readFile, readdir, rename, rm, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { childTool, readResult } from './child.mjs'
 import { createController } from './index.mjs'
 import { checkDirectory, openDirectory } from './paths.mjs'
 import { parseRequest, processOne } from './queue.mjs'
@@ -172,4 +173,89 @@ test('preserves a substituted input after the claim is processed', async t => {
     ok: true,
     value: { accepted: true },
   })
+})
+
+test('result requires the matching completed turn and only returns final public text', () => {
+  const events = []
+  const read = (state = {}) => readResult({ snapshotEvents: () => events }, 'target', { pendingInput: [], ...state })
+  const add = (type, fields) => events.push({ type, data: { turn: 7, ...fields } })
+  add('turn/start')
+  add('user/message', { source: { kind: 'user', rpcId: 'target' } })
+  add('assistant/message', { message: { content: [{ type: 'text', text: 'progress' }] } })
+  assert.equal(read().status, 'unconfirmed')
+  add('assistant/message', { message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text: 'answer' }] } })
+  add('turn/end', { reason: { kind: 'completed' } })
+  assert.deepEqual(read(), { status: 'completed', turn: 7, reply: 'answer' })
+  assert.deepEqual(read({ running: true }), { status: 'running' })
+  assert.deepEqual(read({ pendingInput: [1] }), { status: 'needs_input' })
+  assert.equal(readResult({ snapshotEvents: () => events }, 'other', { pendingInput: [] }).status, 'unconfirmed')
+  events.at(-1).data.reason.kind = 'aborted'
+  assert.deepEqual(read(), { status: 'cancelled', turn: 7 })
+  events.at(-1).data.reason.kind = 'completed'
+  events.at(-2).data.message.content.pop()
+  assert.equal(read().status, 'no_text')
+  events.at(-2).data.message.content.push({ type: 'text', text: 'x'.repeat(65536) })
+  assert.equal(read().status, 'too_large')
+  add('turn/start', { turn: 8 })
+  assert.deepEqual(read(), { status: 'superseded' })
+})
+
+test('native tool binds parent identity, checks quotas and rejects lateral or recursive delegation', async t => {
+  const { root } = await setup(t)
+  const agents = new Map()
+  const workspace = { workspaceId: 'w', sessionIds: [], path: root }
+  const ctx = {
+    agents, workspaceController: { create: () => ({ workspace }) }, workspaceRegistry: { get: () => workspace },
+    workingDirectory: { get: () => root },
+    permissionPresets: { resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      set() {}, current: () => 'workspace-write' },
+    sessionController: {
+      create() {
+        const sessionId = 'session-' + randomUUID()
+        workspace.sessionIds.push(sessionId)
+        agents.set(sessionId, { session: { events: [], snapshotEvents() { return this.events } } })
+        return { sessionId }
+      },
+      state: () => ({ pendingInput: [], queue: [], running: false }),
+      prompt({ sessionId, requestId, content }) {
+        const events = agents.get(sessionId).session.events
+        const turn = events.length / 4 + 1
+        events.push({ type: 'turn/start', data: { turn } },
+          { type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } },
+          { type: 'assistant/message', data: { turn, message: { content } } },
+          { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+        return { accepted: true }
+      },
+    },
+  }
+  const dispatch = createController(ctx, await openDirectory(root))
+  const tool = childTool(dispatch, signal())
+  const make = async op => agents.get((await dispatch(parseRequest(bytes({ op })), signal())).sessionId)
+  const parent = await make('create_parent')
+  const other = await make('create_parent')
+  const ordinary = await make('create')
+  const invoke = (agent, args) => tool.execute(args, { agent, signal: signal() })
+  await assert.rejects(invoke(ordinary, { op: 'create' }), /not authorized/)
+  for (const args of [{ op: 'create_parent' }, { op: 'run', text: '/permission' }, { op: 'run', text: 'x', path: '/' }]) {
+    assert.equal((await invoke(parent, args)).status, 'error')
+  }
+  assert.equal(agents.size, 3)
+  const first = await invoke(parent, { op: 'run', text: 'one' })
+  assert.equal(first.reply, 'one')
+  const { sessionId } = first
+  await assert.rejects(invoke(agents.get(sessionId), { op: 'create' }), /not authorized/)
+  for (const op of ['status', 'cancel', 'result', 'send']) {
+    const args = op === 'send' ? { op, sessionId, text: 'x' } : { op, sessionId }
+    assert.match((await invoke(other, args)).error, /not your child/)
+  }
+  for (let turn = 2; turn <= 8; turn++) {
+    const text = 'reply-' + turn
+    assert.deepEqual(await invoke(parent, { op: 'send', sessionId, text }), { turn, sessionId, status: 'completed', reply: text })
+  }
+  assert.match((await invoke(parent, { op: 'send', sessionId, text: 'x' })).error, /send limit/)
+  await Promise.all(Array.from({ length: 6 }, () => invoke(parent, { op: 'create' })))
+  assert.equal(agents.size, 7)
+  const stopped = new AbortController()
+  stopped.abort()
+  await assert.rejects(tool.execute({ op: 'create' }, { agent: other, signal: stopped.signal }), /abort/i)
 })

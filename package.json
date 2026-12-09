@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Local Harness experiment queue for the DSH Desktop Host",
   "license": "UNLICENSED",
   "repository": {
@@ -19,6 +19,8 @@
   "files": [
     "cordis.patch.yml",
     "index.mjs",
+    "child.mjs",
+    "AGENT.md",
     "native_client.mjs",
     "paths.mjs",
     "queue.mjs"

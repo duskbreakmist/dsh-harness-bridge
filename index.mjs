@@ -1,11 +1,13 @@
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { childTool, readResult } from './child.mjs'
 import { startQueue } from './queue.mjs'
 import { checkDirectory, openDirectory, openQueue, Refusal } from './paths.mjs'
 
 const sessionIdPattern = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const serviceNames = [
-  'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
+  'tools', 'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
   'workspaceController', 'workspaceRegistry',
 ]
 
@@ -15,6 +17,9 @@ function acceptedPreset(permissions) {
 }
 
 export function createController(ctx, experiment) {
+  const parents = new WeakMap()
+  const owners = new Map()
+  const requests = new Map()
   const sessionIds = new Map()
   const { agents, permissionPresets, sessionController, workingDirectory, workspaceController, workspaceRegistry } = ctx
   const root = experiment.directory
@@ -37,10 +42,29 @@ export function createController(ctx, experiment) {
     return agent.session
   }
 
-  return async function execute(request, signal, requestId) {
+  // 只串行化短操作。子任务等待期间，外部控制器仍可查询或取消。
+  let tail = Promise.resolve()
+  function execute(request, signal, requestId = randomUUID(), caller) {
+    const operation = tail.then(() => dispatch(request, signal, requestId, caller))
+    tail = operation.catch(() => {})
+    return operation
+  }
+  execute.isParent = session => parents.has(session)
+  return execute
+
+  async function dispatch(request, signal, requestId, caller) {
     signal.throwIfAborted()
     await checkDirectory(experiment)
-    if (request.op === 'create') {
+    const parent = caller && parents.get(caller)
+    if (caller !== undefined) {
+      if (!parent || await checkSession(parent.id) !== caller || !acceptedPreset(permissionPresets) ||
+          permissionPresets.current(caller) !== 'workspace-write') throw new Refusal('parent not authorized')
+      if (request.op === 'create') {
+        if (parent.created >= 4) throw new Refusal('child limit reached')
+      } else if (!parent.children.has(request.sessionId)) throw new Refusal('not your child')
+      if (request.op === 'send' && parent.sent >= 8) throw new Refusal('send limit reached')
+    }
+    if (request.op === 'create' || request.op === 'create_parent') {
       if (sessionIds.size >= 64) throw new Refusal('session limit reached')
       if (!acceptedPreset(permissionPresets)) throw new Refusal('workspace-write preset requires approval policy ask')
       const reply = await workspaceController.create({ path: root })
@@ -60,14 +84,23 @@ export function createController(ctx, experiment) {
         sessionIds.delete(sessionId)
         throw error
       }
+      if (parent) {
+        parent.children.add(sessionId)
+        parent.created++
+        owners.set(sessionId, parent)
+      } else if (request.op === 'create_parent') {
+        parents.set(agents.get(sessionId).session, { id: sessionId, children: new Set(), created: 0, sent: 0 })
+      }
       return { sessionId }
     }
 
-    await checkSession(request.sessionId)
+    const live = await checkSession(request.sessionId)
+    if (parent && owners.get(request.sessionId) !== parent) throw new Refusal('not your child')
     const sessionRef = { sessionId: request.sessionId }
     signal.throwIfAborted()
     if (request.op === 'cancel') return await sessionController.cancel(sessionRef)
     const state = await sessionController.state(sessionRef, signal)
+    if (request.op === 'result') return readResult(live, requests.get(request.sessionId), state)
     if (request.op === 'status') {
       return {
         active: state.active,
@@ -86,12 +119,17 @@ export function createController(ctx, experiment) {
       throw new Refusal('session no longer uses workspace-write with policy ask')
     }
     signal.throwIfAborted()
-    return await sessionController.prompt({
+    if (request.op !== 'send') throw new Refusal('unknown operation')
+    if (parent) parent.sent++
+    requests.delete(request.sessionId)
+    const response = await sessionController.prompt({
       ...sessionRef,
       requestId,
       mode: 'queue',
       content: [{ type: 'text', text: request.text }],
     }, signal)
+    if (response.accepted) requests.set(request.sessionId, requestId)
+    return response
   }
 }
 
@@ -106,7 +144,11 @@ export default function apply(ctx, config = {}) {
         // 队列与实验目录并排，避免被实验会话的工作区写权限覆盖。
         const queue = await openQueue(experiment)
         if (!stop.signal.aborted) {
-          startQueue(queue, createController(host, experiment), stop.signal)
+          const execute = createController(host, experiment)
+          host.tools.register(childTool(execute, stop.signal), {
+            when: ({ agent }) => execute.isParent(agent?.session),
+          })
+          startQueue(queue, execute, stop.signal)
           const { writeFile } = await import('node:fs/promises')
           await writeFile(queue.directory + '/ready-' + process.pid + '.txt', 'ready', { flag: 'wx' })
         }

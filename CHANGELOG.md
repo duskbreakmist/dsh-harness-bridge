@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- Add opt-in parent sessions and a scoped bridge_child tool for one-level delegation, follow-up, status, results and cancellation.
+- Add CLI result lookup bound to the accepted request and its completed turn. Include a packaged agent guide.
+
 ## 0.1.2
 
 - Distinguish pnpm internal package links from direct source checkout links when upgrading.

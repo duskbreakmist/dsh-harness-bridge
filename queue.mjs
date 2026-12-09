@@ -9,6 +9,8 @@ const requestName = new RegExp('^(' + uuid + ')\\.request\\.json$')
 const sessionId = new RegExp('^session-' + uuid + '$')
 const operations = {
   create: ['op'],
+  create_parent: ['op'],
+  result: ['op', 'sessionId'],
   status: ['op', 'sessionId'],
   send: ['op', 'sessionId', 'text'],
   cancel: ['op', 'sessionId'],
@@ -26,7 +28,7 @@ export function parseRequest(input) {
   if (!expected || Object.keys(request).length !== expected.length || !expected.every(key => Object.hasOwn(request, key))) {
     throw new Refusal('unsupported operation or fields')
   }
-  if (request.op !== 'create' && (typeof request.sessionId !== 'string' || !sessionId.test(request.sessionId))) {
+  if (expected.includes('sessionId') && (typeof request.sessionId !== 'string' || !sessionId.test(request.sessionId))) {
     throw new Refusal('invalid session ID')
   }
   if (request.op === 'send' && (typeof request.text !== 'string' || !request.text.trim())) {
