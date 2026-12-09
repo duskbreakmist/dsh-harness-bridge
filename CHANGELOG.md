@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Create ordinary Desktop sessions from the CLI or queue in a registered workspace or fresh trial directory, with an optional session-local model and reasoning effort.
+- Give the local CLI and Desktop tools the same access to existing ordinary sessions by ID, including sends, history, model changes and renaming.
+- Add a local stdio MCP entry point backed by the existing Desktop file queue. MCP, CLI and Desktop tools share workspace and session discovery, request-specific waiting, pending-message editing, forking, archiving and pinning.
+
 ## 0.6.1
 
 - Fix reinstallation when the Desktop profile patch contains a blank line before the plugin settings.

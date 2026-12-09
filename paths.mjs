@@ -1,7 +1,20 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { isAbsolute, parse, relative, resolve } from 'node:path'
+import { isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
 export class Refusal extends Error {}
+
+export function containsDirectory(root, candidate) {
+  const path = relative(root, candidate)
+  return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
+}
+
+export async function openExternalWorkspace(path, queuePath) {
+  const workspace = await openDirectory(path)
+  if (containsDirectory(workspace.directory, queuePath) || containsDirectory(queuePath, workspace.directory)) {
+    throw new Refusal('workspace overlaps the bridge control queue')
+  }
+  return workspace
+}
 
 export async function openDirectory(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) {

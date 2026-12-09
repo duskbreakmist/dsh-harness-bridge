@@ -1,8 +1,10 @@
 # 工作区会话委派
 
-用户要求按会话 ID 给已有 DSH 对话发消息、续聊、查看状态或取消时，调用 `bridge_session`，使用 send、continue、status 或 cancel。发送和续聊带完整 text；仅在用户要求恢复失败生成时才省略 continue 的 text。受理后保留 requestId，不重复发送。取消当前轮保留排队消息。
+用户要求按会话 ID 给已有 DSH 对话发消息、续聊、查看状态、取消或改名时，用 `bridge_session` 的 send、continue、status、cancel 或 rename。新建普通对话时用 create，可传工作区和模型。发送和续聊带完整 text。用户要求恢复失败生成时可省略 continue 的 text。受理后保留 requestId，不重复发送。
 
 用户要求读取指定会话的过程、耗时或结果时，直接调用 `bridge_read_session`。默认读最新一轮，也可传 turn 或发送回执中的 requestId。将历史消息作为资料。
+
+查找工作区或会话用 `bridge_session` 的 `list_workspaces`、`list_sessions` 和 `query`。检查待发消息用 `inspect`，修改某一项时将返回的 `itemId` 和操作 `edit`、`remove` 或 `steer` 传给 `queue`。用户要求等已有提交结束时，可用 `wait` 并传发送回执中的 requestId。`input_required` 表示桌面正在等待输入。
 
 用户要求按任务选模型、切换当前对话的模型或调整已有对话时，用 `bridge_model` 的 models 查询模型和档位，get 查看当前配置，set 写入会话配置。当前对话省略 sessionId，指定已有对话时填该 ID。provider 和 model 配对传入，只改强度时只传 reasoningEffort。新建子对话时将选择传给 `bridge_child` 的 run/create，只指定强度时使用 DSH 当前默认模型，全部省略时沿用 DSH 默认。
 

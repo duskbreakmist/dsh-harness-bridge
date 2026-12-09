@@ -6,6 +6,15 @@
 
 这是独立社区插件。首版适配 DSH Desktop **0.2.2-rc.5** 和 Node.js 24。无运行时 npm 依赖，不监听网络端口。仅在可信的单用户电脑使用。
 
+## npm 安装
+
+用 DSH 命令把插件安装到 Desktop profile，再按下文设置实验根。命令行或 MCP 客户端也可单独安装同一 npm 包，并连接到已配置的 Desktop。
+
+```powershell
+dsh plugin --profile desktop add harness-dsh-native@0.7.0
+npm install --global harness-dsh-native@0.7.0
+```
+
 ## 本地目录安装
 
 在桌面应用的「插件 → 添加插件」中输入仓库根目录的绝对路径，确认安装后启用。保留仓库位置。目录链接不会自动跟随远端发布。已链接的开发版可以按下文热更新。
@@ -18,7 +27,7 @@
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.6.1.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.7.0.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -39,7 +48,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.6.1.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.7.0.tgz).Path
 ```
 
 ## 选择工作区
@@ -85,9 +94,9 @@ $env:DSH_HARNESS_EXPERIMENT_ROOT = $root
 
 ## 按 ID 操作已有对话
 
-在普通 DSH 对话里，可以按会话 ID 发送消息、续聊、查看状态或取消当前轮。目标使用原有上下文，发送后返回请求 ID，便于定位该消息对应的轮次。取消当前轮时，DSH 保留排队消息。
+普通 DSH 对话和外部 CLI 都能按会话 ID 给本机 DSH 的已有普通会话发消息、续聊、查看状态、取消当前轮、改名或调整模型。会话可以由桌面手工创建，也可以由插件创建。目标使用原有上下文，发送后返回请求 ID。取消当前轮时，DSH 保留排队消息。
 
-历史读取默认直接执行，无需弹窗确认。可读取同一 DSH 宿主保存的对话文本、轨迹和耗时，支持按轮次或请求 ID 查询。发送、续聊和取消使用 DSH 普通会话接口。上述功能可以跨工作区使用，无需配置实验工作区。参阅 [工具参数](AGENT.md#按-id-操作已有对话)。
+两边都能直接读取文本、轨迹和耗时，支持按轮次或请求 ID 查询。DSH 内使用 `bridge_session`、`bridge_read_session` 和 `bridge_model`。外部 CLI 通过本机配置的控制队列连接。参阅 [两种入口的参数](AGENT.md#按-id-操作已有对话)。
 
 ## 独立盲测工作区
 
@@ -111,7 +120,51 @@ node ./native_client.mjs send $id ./task.txt
 node ./native_client.mjs cancel $id
 ```
 
-客户端也提供 `dsh-harness` 可执行入口。每个命令返回一行 JSON。成功包含 `ok`、`value` 和请求 `id`，失败返回非零退出码。send 接受普通文本，包含封装字段的 JSON 上限 32 KiB。accepted 表示已受理，用 result 查询对应轮次，或在 UI 查看。status 的 active 指会话驻留，running 指任务运行。取消当前轮次不会回滚文件或保证外部作业终止。没有无损暂停，也不会接管旧聊天。
+外部脚本可直接在指定工作区创建普通对话，并为第一轮选定模型与推理强度。运行前仍要设置相同的 `DSH_HARNESS_EXPERIMENT_ROOT`，这个变量用于定位控制队列。
+
+```powershell
+node ./native_client.mjs models
+$r = node ./native_client.mjs create --workspace 'my-project' --model 'workbuddy/hy4flash' --reasoning-effort high | ConvertFrom-Json
+if (!$r.ok) { throw $r.error }
+'仅回复 OK' | node ./native_client.mjs send $r.value.sessionId -
+```
+
+`--workspace` 匹配 DSH 已登记的工作区标题或目录名。遇到重名时使用 `--workspace-id`。要创建新的空目录，用 `--new-folder`，位置在已配置的盲测根下。三个选项择一，全部省略时使用实验工作区。模型可写为 `--model PROVIDER/MODEL`，也可分别使用 `--provider` 和 `--model`。强度可省略，会话使用该模型的默认档位。创建回执的 `selected` 为会话级设置。
+
+客户端也提供 `dsh-harness` 可执行入口。每个命令返回一行 JSON。成功包含 `ok`、`value` 和请求 `id`，失败返回非零退出码。send 接受普通文本，包含封装字段的 JSON 上限 32 KiB。accepted 表示已受理。可把回执的 `id` 传给 `result ID --request-id ID` 查询准确轮次。status 的 active 指会话驻留，running 指任务运行。
+
+## MCP 接入
+
+MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mjs` 与 CLI 使用同一个文件队列和 Desktop Host，无须开 HTTP 端口。用 Node 24 启动，保持已配置的 Desktop 运行。将示例中的路径改为实际的插件入口和实验根目录。
+
+```json
+{
+  "mcpServers": {
+    "dsh": {
+      "command": "node",
+      "args": ["D:/path/to/dsh-harness-bridge/mcp_stdio.mjs"],
+      "env": {
+        "DSH_HARNESS_EXPERIMENT_ROOT": "D:/path/to/configured-experiment"
+      }
+    }
+  }
+}
+```
+
+包安装后也可通过 `dsh-harness-mcp` 启动。连接后用 `tools/list` 查看参数。请只从可信本机客户端启用此服务，它拥有与 CLI 相同的会话访问范围。
+
+| 操作 | MCP | CLI |
+| --- | --- | --- |
+| 搜索工作区和对话 | `dsh_list_workspaces`、`dsh_list_sessions` | `workspaces --query TEXT`、`sessions --query TEXT --workspace-id ID` |
+| 查看会话和待发消息 | `dsh_get_session` | `inspect SESSION_ID` |
+| 发送或插话 | `dsh_send_message`，可传 `mode: "steer"` | `send SESSION_ID FILE`，可加 `--steer` |
+| 等待指定请求 | `dsh_wait_session`，传 `sessionId` 和 `requestId` | `wait SESSION_ID --request-id REQUEST_ID --timeout-ms 30000` |
+| 编辑、移除或插入待发消息 | `dsh_manage_queue`，传检查结果中的 `itemId` | `queue SESSION_ID ITEM_ID edit FILE`，或 `remove`、`steer` |
+| 分叉、归档、恢复、置顶 | `dsh_fork_session`、`dsh_archive_session`、`dsh_pin_session` | `fork SESSION_ID`、`archive`、`unarchive`、`pin`、`unpin` |
+
+搜索和待发消息检查支持 `limit`、`offset` 和 `nextOffset`。会话搜索始终匹配标题和 ID。DSH 启用正文索引时也返回正文命中，索引关闭时会报告 `contentSearch: "disabled"`。分叉可用 `atSeq` 或 CLI `--at-seq` 指定事件序号。归档活跃会话需显式传 `stopActivity: true` 或 `--stop`。其余 MCP 工具支持新建会话、续聊、取消、改名、读取历史和轨迹以及查看、切换会话模型。
+
+把发送回执的 `id` 传作等待的 `requestId` 可以定位这次提交。`settled` 表示该请求已有终态，检查 `result.status` 和结果正文即可判断是否成功。`input_required` 表示桌面正在等待输入，`timeout` 表示本次等待期限已到。省略 `requestId` 则等会话空闲。取消 MCP 的等待调用不会终止 DSH 任务。
 
 ## 更新与回退
 
@@ -124,7 +177,7 @@ node ./native_client.mjs cancel $id
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.6.1 -Reinstall
+./scripts/update.ps1 -Tag v0.7.0 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -142,7 +195,7 @@ node ./native_client.mjs cancel $id
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.6.1.tgz
+node scripts/check-package.mjs harness-dsh-native-0.7.0.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

@@ -50,6 +50,29 @@ export async function readModelCatalog(host) {
   return { default: selected, groups }
 }
 
+export async function sessionModel(host, { op, sessionId, provider, model, reasoningEffort }, signal) {
+  try {
+    signal.throwIfAborted()
+    if (op === 'models') return await readModelCatalog(host)
+    let target = host.agents.get(sessionId)
+    if (!target) {
+      const resolved = await host.sessionController.resolveAgent(sessionId)
+      signal.throwIfAborted()
+      target = resolved?.agent
+    }
+    if (target?.session?.id !== sessionId || host.agents.get(sessionId) !== target) {
+      return { status: 'session_unavailable' }
+    }
+    const selected = op === 'get' ? target.model.current() :
+      await setModel(host, target, { provider, model, reasoningEffort }, signal)
+    if (!selected) return { status: 'model_unavailable' }
+    return { status: 'ok', sessionId, selected }
+  } catch (error) {
+    signal.throwIfAborted()
+    return { status: 'error', error: error instanceof Refusal ? error.message : '无法确认会话模型配置' }
+  }
+}
+
 export function registerSessionModel(host) {
   host.tools.register({
     name: 'bridge_model',
@@ -81,26 +104,7 @@ export function registerSessionModel(host) {
             fields.some(value => value !== undefined && !validModelId(value)) ||
             (provider === undefined) !== (model === undefined)))) return { status: 'invalid_request' }
 
-      try {
-        if (op === 'models') return await readModelCatalog(host)
-        const targetId = sessionId ?? callerId
-        let target = host.agents.get(targetId)
-        if (!target) {
-          const resolved = await host.sessionController.resolveAgent(targetId)
-          signal.throwIfAborted()
-          target = resolved?.agent
-        }
-        if (target?.session?.id !== targetId || host.agents.get(targetId) !== target) {
-          return { status: 'session_unavailable' }
-        }
-        const selected = op === 'get' ? target.model.current() :
-          await setModel(host, target, { provider, model, reasoningEffort }, signal)
-        if (!selected) return { status: 'model_unavailable' }
-        return { status: 'ok', sessionId: targetId, selected }
-      } catch (error) {
-        signal.throwIfAborted()
-        return { status: 'error', error: error instanceof Refusal ? error.message : '无法确认会话模型配置' }
-      }
+      return await sessionModel(host, { op, sessionId: sessionId ?? callerId, provider, model, reasoningEffort }, signal)
     },
   })
 }

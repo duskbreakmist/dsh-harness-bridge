@@ -4,15 +4,28 @@ const sessionIdPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const requestIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const textLimit = 64 * 1024
 
-function readTurn(rows, turn, offset) {
+function readTurn(rows, turn, offset, projection) {
   const starts = rows.filter(event => event.type === 'turn/start')
   const index = turn === undefined ? starts.length - 1 : starts.findIndex(event => event.data.turn === turn)
-  if (index < 0) return { status: 'turn_unavailable' }
+  if (index < 0) return { status: projection === 'result' && turn === undefined ? 'no_request' : 'turn_unavailable' }
 
   const start = starts[index]
   const next = starts[index + 1]
   const events = rows.slice(rows.indexOf(start), next ? rows.indexOf(next) : undefined)
   const trace = traceTurn(events, start.data.turn, offset)
+  if (projection === 'trace') return trace
+  if (projection === 'result') {
+    const turn = start.data.turn
+    if (trace.end !== 'completed') {
+      return { turn, status: trace.end === 'active' ? 'running' : trace.end === 'aborted' ? 'cancelled' : 'failed' }
+    }
+    const message = events.findLast(e => e.type === 'assistant/message' && e.data.turn === turn &&
+      (e.surfaceOp === undefined || e.surfaceOp === 'append'))?.data.message
+    const reply = message?.content?.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    if (!reply?.trim()) return { turn, status: 'no_text' }
+    if (Buffer.byteLength(JSON.stringify(reply)) > textLimit) return { turn, status: 'too_large' }
+    return { turn, status: 'completed', reply }
+  }
   const messages = []
   let remaining = textLimit
   let textTruncated = false
@@ -38,6 +51,31 @@ function readTurn(rows, turn, offset) {
   }
 }
 
+export async function readSessionHistory(host, { sessionId, turn, requestId, offset }, signal, projection = 'history') {
+  if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) ||
+      (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) ||
+      (requestId !== undefined && (turn !== undefined || typeof requestId !== 'string' || !requestIdPattern.test(requestId))) ||
+      (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+      (offset > 0 && turn === undefined && requestId === undefined && projection === 'history')) return { status: 'invalid_request' }
+  try {
+    signal.throwIfAborted()
+    using observation = await host.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
+    signal.throwIfAborted()
+    const rows = observation.events
+    let selectedTurn = turn
+    if (requestId !== undefined) {
+      const index = rows.findIndex(event => event.type === 'user/message' && event.data.source?.rpcId === requestId)
+      selectedTurn = index < 0 ? undefined : rows.slice(0, index).findLast(event => event.type === 'turn/start')?.data.turn
+      if (selectedTurn === undefined) return { sessionId, requestId, status: 'request_unavailable' }
+    }
+    const result = readTurn(rows, selectedTurn, offset, projection)
+    return projection === 'history' ? { sessionId, ...(requestId !== undefined && { requestId }), ...result } : result
+  } catch (error) {
+    signal.throwIfAborted()
+    return { status: error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND' ? 'session_unavailable' : 'history_unavailable' }
+  }
+}
+
 export function registerSessionRead(host) {
   host.tools.register({
     name: 'bridge_read_session',
@@ -56,32 +94,9 @@ export function registerSessionRead(host) {
       render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, { agent, signal }) {
-      const { sessionId, turn, requestId, offset } = args
-      if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) ||
-          (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) ||
-          (requestId !== undefined && (turn !== undefined || typeof requestId !== 'string' || !requestIdPattern.test(requestId))) ||
-          (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
-          (offset > 0 && turn === undefined && requestId === undefined)) return { status: 'invalid_request' }
-
       const callerId = agent?.session?.id
       if (!callerId || host.agents.get(callerId) !== agent) return { status: 'session_unavailable' }
-      try {
-        signal.throwIfAborted()
-        // A passive observation also works for sessions with no live Agent.
-        using observation = await host.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
-        signal.throwIfAborted()
-        const rows = observation.events
-        let selectedTurn = turn
-        if (requestId !== undefined) {
-          const index = rows.findIndex(event => event.type === 'user/message' && event.data.source?.rpcId === requestId)
-          selectedTurn = index < 0 ? undefined : rows.slice(0, index).findLast(event => event.type === 'turn/start')?.data.turn
-          if (selectedTurn === undefined) return { sessionId, requestId, status: 'request_unavailable' }
-        }
-        return { sessionId, ...(requestId !== undefined && { requestId }), ...readTurn(rows, selectedTurn, offset) }
-      } catch (error) {
-        signal.throwIfAborted()
-        return { status: error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND' ? 'session_unavailable' : 'history_unavailable' }
-      }
+      return await readSessionHistory(host, args, signal)
     },
   })
 }

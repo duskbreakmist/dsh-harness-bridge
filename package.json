@@ -1,7 +1,8 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.6.1",
-  "description": "Local Harness experiment queue for the DSH Desktop Host",
+  "version": "0.7.0",
+  "description": "Local DSH Desktop session control through native tools, CLI and stdio MCP",
+  "keywords": ["dsh-plugin", "deepseek-harness", "mcp"],
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
@@ -10,7 +11,8 @@
   "type": "module",
   "main": "./index.mjs",
   "bin": {
-    "dsh-harness": "./native_client.mjs"
+    "dsh-harness": "./native_client.mjs",
+    "dsh-harness-mcp": "./mcp_stdio.mjs"
   },
   "engines": {
     "node": "^24.0.0",
@@ -27,10 +29,12 @@
     "trace.mjs",
     "session_read.mjs",
     "session_control.mjs",
+    "session_wait.mjs",
     "model_selection.mjs",
     "updates.mjs",
     "AGENT.md",
     "native_client.mjs",
+    "mcp_stdio.mjs",
     "paths.mjs",
     "queue.mjs"
   ],

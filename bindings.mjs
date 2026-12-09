@@ -1,14 +1,14 @@
 import { readFile, writeFile, rename, lstat } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { checkDirectory, openDirectory, Refusal } from './paths.mjs'
+import { checkDirectory, openDirectory, openExternalWorkspace, Refusal } from './paths.mjs'
 import { validFolder } from './queue.mjs'
 
 const idPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const identity = d => String(d.dev) + ':' + String(d.ino)
 
 // 控制记录只保留身份、目录指纹、配额和最近请求号，不保存对话或工具正文。
-export async function bindingStore(queue, experiment, blindRoot) {
+export async function bindingStore(queue, experiment, blindRoot, workspaceRegistry) {
   const path = join(queue.directory, 'bindings-v1.json')
   const roots = [identity(experiment), identity(blindRoot)].join('/')
   const records = []
@@ -19,12 +19,18 @@ export async function bindingStore(queue, experiment, blindRoot) {
     const data = JSON.parse(await readFile(path, 'utf8'))
     if (data.roots === roots && Array.isArray(data.bindings)) {
       for (const item of data.bindings) {
-        if (!idPattern.test(item.id) || typeof item.workspaceId !== 'string') continue
+        if (!item || !idPattern.test(item.id) || typeof item.workspaceId !== 'string') continue
         if (item.owner && (!idPattern.test(item.owner) || !validFolder(item.folder))) continue
         if (!item.owner && item.folder) continue
         let directory = experiment
         if (item.owner) {
+          if (item.externalWorkspace) continue
           try { directory = await openDirectory(join(blindRoot.directory, item.folder)) } catch { continue }
+        } else if (item.externalWorkspace === true) {
+          if (item.parent || item.imported || item.workspaceGrant) continue
+          const workspace = workspaceRegistry?.get(item.workspaceId)
+          if (!workspace?.sessionIds.includes(item.id)) continue
+          try { directory = await openExternalWorkspace(workspace.path, queue.directory) } catch { continue }
         }
         if (identity(directory) === item.identity) records.push({ ...item, directory })
       }

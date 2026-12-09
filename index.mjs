@@ -1,27 +1,42 @@
 import { mkdir, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { installWakeups } from './wake.mjs'
 import { bindingStore } from './bindings.mjs'
 import { registerSkill } from './skill.mjs'
 import { traceTurn } from './trace.mjs'
 import { registerUpdates } from './updates.mjs'
-import { registerSessionRead } from './session_read.mjs'
-import { registerSessionControl } from './session_control.mjs'
-import { readModelCatalog, registerEffortCommand, registerSessionModel, setEffort, validateSelection } from './model_selection.mjs'
+import { readSessionHistory, registerSessionRead } from './session_read.mjs'
+import { controlOperations, controlSession, registerSessionControl } from './session_control.mjs'
+import { readModelCatalog, registerEffortCommand, registerSessionModel, sessionModel, setEffort, validateSelection } from './model_selection.mjs'
 import { randomUUID } from 'node:crypto'
 import { childTool, readResult } from './child.mjs'
 import { startQueue, validFolder } from './queue.mjs'
-import { checkDirectory, openDirectory, openQueue, Refusal } from './paths.mjs'
+import { checkDirectory, containsDirectory, openDirectory, openExternalWorkspace, openQueue, Refusal } from './paths.mjs'
 
 const sessionIdPattern = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const serviceNames = [
   'tools', 'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
-  'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm',
+  'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm', 'sessionQuery',
 ]
 
 function acceptedPreset(permissions) {
   const preset = permissions.resolve('workspace-write')
   return preset?.sandbox === 'workspace-write' && preset.approval === 'ask'
+}
+
+function findWorkspace(registry, id, name, required) {
+  if (id !== undefined) {
+    const workspace = registry.get(id)
+    if (!workspace) throw new Refusal('workspace ID is not registered in DSH')
+    return workspace
+  }
+  const canonical = value => process.platform === 'win32' ? value.toLowerCase() : value
+  const key = canonical(name)
+  const matches = registry.list().filter(w => [w.title, basename(w.path)].some(
+    value => typeof value === 'string' && canonical(value) === key))
+  if (matches.length === 0 && required) throw new Refusal('workspace name is not registered in DSH')
+  if (matches.length > 1) throw new Refusal('ambiguous workspace name; use workspaceId')
+  return matches[0]
 }
 
 export function createController(ctx, experiment, blindRoot, options = {}) {
@@ -43,7 +58,8 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
   for (const row of store?.records ?? []) {
     if (row.owner || (row.imported && !allowWorkspaceParents)) continue
     if (row.imported) imported.add(row.id)
-    sessionIds.set(row.id, { workspaceId: row.workspaceId, directory: experiment })
+    sessionIds.set(row.id, { workspaceId: row.workspaceId, directory: row.directory ?? experiment,
+      ...(row.externalWorkspace && { externalWorkspace: true }) })
     if (row.workspaceGrant) workspaceGrants.add(row.id)
     if (row.parent && (!row.workspaceGrant || allowWorkspaceParents)) grant(row.id, row.sent, row.created)
     if (row.request) requests.set(row.id, row.request)
@@ -99,8 +115,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
     const cwd = workingDirectory.get(agent.session)
     if (!isAbsolute(cwd)) throw new Refusal('invalid session working directory')
     const liveDirectory = await realpath(cwd)
-    const subpath = relative(root, liveDirectory)
-    if (subpath === '..' || subpath.startsWith('..' + sep) || isAbsolute(subpath)) {
+    if (!containsDirectory(root, liveDirectory)) {
       throw new Refusal('session working directory left the experiment')
     }
     return agent.session
@@ -121,11 +136,48 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
     return serialize(() => dispatch(request, signal, requestId, caller))
   }
   execute.isParent = session => !!session && (!!parentOf(session) || !!eligible(session))
+  execute.ordinary = (request, signal) => serialize(() => ordinary(request, signal, randomUUID()))
   return execute
+
+  async function ordinary(request, signal, requestId) {
+    if (request.op === 'create') return await dispatch(request, signal, requestId)
+    // These operations use Host identities even for sessions created in the UI.
+    const value = await controlSession(ctx, request, signal, requestId)
+    const id = request.sessionId
+    if (value.status === 'accepted' && sessionIds.has(id)) {
+      requests.set(id, requestId)
+      watches.delete(id)
+      await save()
+    } else if (value.status === 'cancel_requested' && watches.delete(id)) {
+      await save()
+    }
+    return value
+  }
 
   async function dispatch(request, signal, requestId, caller) {
     signal.throwIfAborted()
     await checkDirectory(experiment)
+    if (!caller && controlOperations.includes(request.op)) {
+      if (request.background !== undefined) throw new Refusal('background requires the parent tool')
+      const { status, sessionId, ...value } = await ordinary(request, signal, requestId)
+      if (status === 'accepted' || status === 'cancel_requested') return { accepted: true }
+      if (status === 'ok') return value
+      if (status === 'session_unavailable') throw new Refusal('unknown session')
+      throw new Refusal(value.error ?? status)
+    }
+    if (!caller && ['get_model', 'set_model', 'set_effort'].includes(request.op)) {
+      const value = await sessionModel(ctx, { ...request, op: request.op === 'get_model' ? 'get' : 'set' }, signal)
+      if (value.status !== 'ok') throw new Refusal(value.error ?? value.status)
+      return { selected: value.selected }
+    }
+    if (!caller && ['history', 'trace', 'result'].includes(request.op)) {
+      const bound = request.op === 'result' && request.turn === undefined && request.requestId === undefined ?
+        requests.get(request.sessionId) : undefined
+      const args = bound ? { ...request, requestId: bound } : request
+      const value = await readSessionHistory(ctx, args, signal, request.op)
+      if (value.status === 'session_unavailable' || value.status === 'history_unavailable') throw new Refusal(value.status)
+      return bound && value.status === 'request_unavailable' ? { status: 'unconfirmed' } : value
+    }
     let parent = caller && parentOf(caller)
     if (caller && !parent) {
       const workspace = eligible(caller)
@@ -137,7 +189,6 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
       workspaceGrants.add(caller.id)
       parent = grant(caller.id)
     }
-    if (!caller && imported.has(request.sessionId)) throw new Refusal('desktop-only parent')
     if (caller !== undefined) {
       if (!parent || await checkSession(parent.id) !== caller || !acceptedPreset(permissionPresets) ||
           permissionPresets.current(caller) !== 'workspace-write') throw new Refusal('parent not authorized')
@@ -148,14 +199,15 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
       }
       if (request.op === 'models') return await readModelCatalog(ctx)
       if (request.op === 'create') {
+        if (request.workspace !== undefined || request.workspaceId !== undefined) throw new Refusal('use folder in the parent tool')
         if (parent.created >= 4) throw new Refusal('child limit reached')
       } else if (!parent.children.has(request.sessionId)) throw new Refusal('not your child')
       if (request.op === 'send' && parent.sent >= 8) throw new Refusal('send limit reached')
     }
+    if (request.op === 'models') return await readModelCatalog(ctx)
     if (!parent && (request.background !== undefined || request.op === 'dismiss')) throw new Refusal('parent tool required')
-    if (!parent && (request.op === 'models' || request.op === 'set_effort' ||
-      request.model !== undefined || request.reasoningEffort !== undefined)) throw new Refusal('parent tool required')
-    if (!parent && (request.op === 'children' || request.folder !== undefined || request.existing !== undefined)) throw new Refusal('folder requires parent tool')
+    if (!parent && request.op === 'children') throw new Refusal('parent tool required')
+    if (!parent && request.existing !== undefined && request.folder === undefined) throw new Refusal('existing needs a folder')
     if (request.op === 'create' || request.op === 'create_parent') {
       if ([...sessionIds.keys()].filter(id => agents.get(id)).length >= 64) throw new Refusal('session limit reached')
       if (!acceptedPreset(permissionPresets)) throw new Refusal('workspace-write preset requires approval policy ask')
@@ -169,7 +221,17 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
         signal.throwIfAborted()
       }
       let directory = experiment
-      if (parent) {
+      let workspaceId
+      const queuePath = experiment.directory + '.dsh-harness-queue'
+      const externalWorkspace = !parent && [request.workspace, request.workspaceId, request.folder].some(value => value !== undefined)
+      const registeredName = request.workspace ?? (request.existing === false ? undefined : request.folder)
+      const workspace = externalWorkspace && (request.workspaceId !== undefined || registeredName !== undefined) ?
+        findWorkspace(workspaceRegistry, request.workspaceId, registeredName, request.folder === undefined || request.existing === true) : undefined
+      if (workspace) {
+        directory = await openExternalWorkspace(workspace.path, queuePath)
+        workspaceId = workspace.id
+        if (!workspaceId) throw new Refusal('workspace ID unavailable')
+      } else if (parent || externalWorkspace) {
         if (!blindRoot) throw new Refusal('blind root unavailable')
         await checkDirectory(blindRoot)
         const name = request.folder ?? ('trial-' + randomUUID())
@@ -186,17 +248,20 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
           }
         }
         await checkDirectory(blindRoot)
-        directory = await openDirectory(target)
+        directory = externalWorkspace ? await openExternalWorkspace(target, queuePath) : await openDirectory(target)
       }
-      const reply = await workspaceController.create({ path: directory.directory })
-      const { workspaceId, path } = reply.workspace
-      if (!workspaceId || relative(directory.directory, path) !== '') throw new Refusal('unexpected workspace')
+      if (!workspaceId) {
+        const reply = await workspaceController.create({ path: directory.directory })
+        workspaceId = reply.workspace.workspaceId
+        if (!workspaceId || relative(directory.directory, reply.workspace.path) !== '') throw new Refusal('unexpected workspace')
+      }
       await checkDirectory(directory)
       signal.throwIfAborted()
-      // 未提供会话 ID，Host 会创建新会话。插件仅认可本进程记住的会话。
+      // 未提供会话 ID，Host 会在目标工作区创建新会话。
       const { sessionId } = await sessionController.create({ workspaceId })
       if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) || sessionIds.has(sessionId)) throw new Refusal('unexpected session ID')
-      sessionIds.set(sessionId, { workspaceId, directory })
+      const usesExternalRoot = externalWorkspace && relative(directory.directory, experiment.directory) !== ''
+      sessionIds.set(sessionId, { workspaceId, directory, ...(usesExternalRoot && { externalWorkspace: true }) })
       try {
         const session = await checkSession(sessionId)
         permissionPresets.set(session, 'workspace-write')
@@ -214,7 +279,8 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
         grant(sessionId)
       }
       await save()
-      return parent ? { sessionId, workspace: directory.directory, ...(selected && { selected }) } : { sessionId }
+      return { sessionId, ...(externalWorkspace && { workspaceId }), ...((parent || externalWorkspace) && { workspace: directory.directory }),
+        ...(selected && { selected }) }
     }
 
     const live = await checkSession(request.sessionId)
@@ -294,10 +360,12 @@ export async function prepareRoot(experiment, configured) {
 }
 
 export default function apply(ctx, config = {}) {
+  let ordinary
   ctx.inject(['skills'], host => registerSkill(host))
   ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
   ctx.inject(['tools', 'agents', 'sessionQuery'], host => registerSessionRead(host))
-  ctx.inject(['tools', 'agents', 'sessionController'], host => registerSessionControl(host))
+  ctx.inject(['tools', 'agents', 'sessionController', 'sessionQuery', 'workspaceRegistry', 'workspaceController'],
+    host => registerSessionControl(host, () => ordinary))
   ctx.inject(['commands', 'agents', 'llm'], host => registerEffortCommand(host))
   ctx.inject(['tools', 'agents', 'llm', 'sessionController'], host => registerSessionModel(host))
   const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
@@ -311,10 +379,12 @@ export default function apply(ctx, config = {}) {
         const queue = await openQueue(experiment)
         if (!stop.signal.aborted) {
           const blindRoot = await prepareRoot(experiment, config.blindRoot)
-          const store = await bindingStore(queue, experiment, blindRoot)
+          const store = await bindingStore(queue, experiment, blindRoot, host.workspaceRegistry)
           const execute = createController(host, experiment, blindRoot, {
             store, lifetime: stop.signal, allowWorkspaceParents: config.allowWorkspaceParents === true,
           })
+          stop.signal.throwIfAborted()
+          ordinary = execute.ordinary
           host.tools.register(childTool(execute, stop.signal), {
             when: ({ agent }) => execute.isParent(agent?.session),
           })
@@ -330,7 +400,10 @@ export default function apply(ctx, config = {}) {
         }
       }
       void start().catch(() => host.logger.warn('harness-dsh-native: local queue unavailable'))
-      return () => stop.abort()
+      return () => {
+        ordinary = undefined
+        stop.abort()
+      }
     })
   })
 }

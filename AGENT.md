@@ -17,9 +17,19 @@
 | `bridge_session` | `{"op":"continue","sessionId":"SESSION_ID"}` | 继续宿主判定可恢复的失败生成 |
 | `bridge_session` | `{"op":"status","sessionId":"SESSION_ID"}` | 查看运行、排队和待输入状态 |
 | `bridge_session` | `{"op":"cancel","sessionId":"SESSION_ID"}` | 请求停止当前轮，保留排队消息 |
+| `bridge_session` | `{"op":"rename","sessionId":"SESSION_ID","title":"新标题"}` | 修改会话标题 |
 | `bridge_read_session` | `{"sessionId":"SESSION_ID"}` | 直接读取最新一轮的用户和助手文本、轨迹与耗时 |
 
 历史读取可传 `turn`，或用发送回执中的 `requestId` 精确定位对应轮次。请求尚未进入该轮时返回 `request_unavailable`。用 `previousTurn` 定位前一轮，或用 `trace.nextOffset` 配合原 `turn` 或 `requestId` 继续读工具轨迹。受理不代表任务完成。投递不确定时先查原请求，避免重发。
+
+外部 `dsh-harness` 支持同一会话范围：
+
+- `send SESSION_ID FILE`、`continue SESSION_ID [FILE]`、`cancel SESSION_ID`、`status SESSION_ID`、`rename SESSION_ID "新标题"`
+- `history SESSION_ID`、`trace SESSION_ID`、`result SESSION_ID` 可加 `--turn N` 或 `--request-id REQUEST_ID`。历史和轨迹可再加 `--offset N`。
+- `get-model SESSION_ID`，以及 `set-model SESSION_ID --model PROVIDER/MODEL --reasoning-effort ID`。只改强度时可省略 `--model`。
+- `create` 与 DSH 内的 `bridge_session` 的 `create` 使用相同的工作区和模型选择。
+
+用 `bridge_session` 的 `list_workspaces` 或 `list_sessions` 找目标，可带 `query`。检查排队消息用 `inspect`，用返回的 `itemId` 调用 `queue` 执行 `edit`、`remove` 或 `steer`。提交后可用 `wait` 按 `requestId` 等待终态，或者省略 ID 等会话空闲。执行 `fork`、`archive` 或 `pin` 时使用确认过的会话 ID。外部 MCP 客户端按 [README 的 MCP 接入](README.md#mcp-接入) 启动 stdio 服务，工具列表会返回对应的入参。
 
 ## 外层控制器
 
@@ -41,7 +51,9 @@ Invoke-BridgeCommand result $parent
 # 可用 result 加父对话报告的子会话 ID 独立复核
 ```
 
-普通任务用 `create`。只有确需委派的可信任务才用 `create_parent`。二者均不接管已有 UI 对话。客户端投递等待 15 秒，超时保存请求 id 并核查队列对应响应，切勿重发。send 的 accepted 只确认受理。CLI 的 result 针对该会话最近一次插件已受理的提交，返回值在 value 内。结果是明文，按敏感数据保护队列。
+普通任务用 `create`，需要父子委派与后台通知时用 `create_parent`。客户端投递等待 15 秒，超时保存请求 id 并核查队列对应响应。CLI 的 `result` 优先定位受管会话的最近提交，其他会话默认查看最新轮次。使用 `--request-id` 可精确定位。结果会写入本机队列。
+
+外部创建可用 `create --workspace my-project --model workbuddy/hy4flash --reasoning-effort high`。队列 JSON 可传 `{"op":"create","workspace":"my-project","provider":"workbuddy","model":"hy4flash","reasoningEffort":"high"}`。也可用 `workspaceId` 精确选工作区。外部 JSON 的 `folder` 默认先匹配已登记工作区，找不到时在盲测根创建空目录。加 `existing:true` 只复用已有工作区，加 `existing:false` 只创建空目录。保存回执中的 sessionId 后直接用 send、status、result 或 trace。
 
 ## 可直接交给父对话的提示词
 

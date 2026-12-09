@@ -118,7 +118,8 @@ test('ordinary sessions send, continue, inspect and cancel unrelated existing se
         return { accepted: true }
       },
       cancel(ref) { cancelled.push(ref); return { accepted: true } },
-      state: () => ({ active: true, running: true, queue: [{ content: 'private' }], pendingInput: ['approval'] }),
+      rename({ title }) { return { title: title.trim(), seq: 9 } },
+      state: () => ({ active: true, running: true, cursor: 9, queue: [{ content: 'private' }], pendingInput: ['approval'] }),
     },
   })
   const invoke = args => tool.execute({ sessionId: target, ...args }, { agent: caller, signal: signal() })
@@ -133,8 +134,9 @@ test('ordinary sessions send, continue, inspect and cancel unrelated existing se
     { sessionId: target, requestId: resumed.requestId, mode: 'queue', content: [] },
   ])
   assert.deepEqual(await invoke({ op: 'status' }), {
-    sessionId: target, status: 'ok', active: true, running: true, queued: 1, pendingInput: 1,
+    sessionId: target, status: 'ok', active: true, running: true, cursor: 9, queued: 1, pendingInput: 1,
   })
+  assert.equal((await invoke({ op: 'rename', title: 'ordinary title' })).title, 'ordinary title')
   assert.equal((await invoke({ op: 'cancel' })).status, 'cancel_requested')
   assert.deepEqual(cancelled, [{ sessionId: target }])
   assert.equal((await invoke({ op: 'send', text: '/test' })).status, 'invalid_request')
@@ -199,10 +201,11 @@ test('rejects unknown fields, input types, operations and slash commands', () =>
   assert.throws(() => parseRequest(Buffer.from([0xff])))
 })
 
-test('calls native services for an idle session created within the experiment', async (t) => {
+test('external operations follow native session identity independently of creation or workspace binding', async (t) => {
   const { temp, root } = await setup(t)
   const session = {}
   const sessionId = 'session-' + randomUUID()
+  const otherId = 'session-' + randomUUID()
   const workspaceId = 'workspace-1'
   const workspace = { workspaceId, path: root, sessionIds: [] }
   let cwd = root
@@ -233,7 +236,10 @@ test('calls native services for an idle session created within the experiment', 
         workspace.sessionIds.push(sessionId)
         return { sessionId }
       },
-      state: () => ({ running, active: true, pendingInput: [], queue: [], cursor: 1 }),
+      state: ({ sessionId: id }) => {
+        if (id !== otherId && !workspace.sessionIds.includes(id)) throw Object.assign(Error(), { code: 'session/not-found' })
+        return { running, active: true, pendingInput: [], queue: [], cursor: 1 }
+      },
       prompt: request => { submitted.push(request); return { accepted: true } },
       cancel: request => {
         assert.deepEqual(request, { sessionId })
@@ -246,6 +252,7 @@ test('calls native services for an idle session created within the experiment', 
   const send = { op: 'send', sessionId, text: 'Run the experiment' }
   const requestId = randomUUID()
   await assert.rejects(controller(status, signal()), /unknown session/)
+  assert.equal((await controller({ op: 'status', sessionId: otherId }, signal())).active, true)
   assert.deepEqual(await controller({ op: 'create' }, signal()), { sessionId })
   assert.deepEqual(await controller(status, signal()), {
     active: true, running: false, cursor: 1, queued: 0, pendingInput: 0,
@@ -253,18 +260,18 @@ test('calls native services for an idle session created within the experiment', 
   assert.deepEqual(await controller(send, signal(), requestId), { accepted: true })
   assert.deepEqual(submitted, [{ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text: send.text }] }])
   running = true
-  await assert.rejects(controller(send, signal(), randomUUID()), /busy/)
+  assert.equal((await controller(send, signal(), randomUUID())).accepted, true)
   assert.deepEqual(await controller({ op: 'cancel', sessionId }, signal()), { accepted: true })
   running = false
   currentPreset = 'full-access'
-  await assert.rejects(controller(send, signal(), randomUUID()), /no longer uses/)
+  assert.equal((await controller(send, signal(), randomUUID())).accepted, true)
   currentPreset = 'workspace-write'
   cwd = temp
-  await assert.rejects(controller(send, signal(), randomUUID()), /left the experiment/)
+  assert.equal((await controller({ ...send, sessionId: otherId }, signal(), randomUUID())).accepted, true)
   cwd = root
   workspace.path = temp
-  await assert.rejects(controller(status, signal()), /outside this experiment/)
-  assert.equal(submitted.length, 1)
+  assert.equal((await controller(status, signal())).active, true)
+  assert.equal(submitted.length, 4)
 })
 
 test('checks directory identity and refuses a replacement', async (t) => {
@@ -384,6 +391,13 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
       return { workspace: spaces.get(path) }
     } }, workspaceRegistry: spaces,
     workingDirectory: { get: session => session.path },
+    sessionQuery: {
+      observeSession(id) {
+        const agent = agents.get(id)
+        if (!agent) throw Object.assign(Error(), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+        return { events: agent.session.events, [Symbol.dispose]() {} }
+      },
+    },
     permissionPresets: { resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
       set() {}, current: () => 'workspace-write' },
     sessionController: {
@@ -393,7 +407,7 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
         workspace.sessionIds.push(sessionId)
         let selected = defaultModel
         agents.set(sessionId, {
-          session: { id: sessionId, path: workspaceId, events: [], snapshotEvents() { return this.events } },
+          session: { id: sessionId, path: workspace.path, events: [], snapshotEvents() { return this.events } },
           model: { current: () => selected, select: value => { selected = value } },
         })
         return { sessionId }
@@ -452,7 +466,7 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   }
   const change = { op: 'set_effort', sessionId, reasoningEffort: 'high' }
   assert.match((await invoke(other, change)).error, /not your child/)
-  await assert.rejects(dispatch(parseRequest(bytes(change)), signal()), /parent tool required/)
+  assert.deepEqual((await dispatch(parseRequest(bytes(change)), signal())).selected, { ...selection, reasoningEffort: 'high' })
   assert.deepEqual((await invoke(parent, change)).selected, { ...selection, reasoningEffort: 'high' })
   assert.equal(parent.model.current(), defaultModel)
   assert.equal(ordinary.model.current(), defaultModel)
@@ -493,6 +507,50 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   const stopped = new AbortController()
   stopped.abort()
   await assert.rejects(tool.execute({ op: 'create' }, { agent: other, signal: stopped.signal }), /abort/i)
+
+  const project = root + '-external-project'
+  await mkdir(project)
+  const workspaceId = 'workspace-external'
+  const registered = { id: workspaceId, path: project, title: 'External Project', sessionIds: [] }
+  spaces.set(workspaceId, registered)
+  const external = async () => {
+    const controller = createController(ctx, experiment, blind, { store: await bindingStore(q, experiment, blind, spaces) })
+    return payload => controller(parseRequest(bytes(payload)), signal())
+  }
+  const invokeExternal = await external()
+  await assert.rejects(invokeExternal({ op: 'create', workspace: 'missing' }), /not registered/)
+  spaces.set('duplicate', { id: 'duplicate', title: registered.title, path: root, sessionIds: [] })
+  await assert.rejects(invokeExternal({ op: 'create', workspace: registered.title }), /ambiguous/)
+  spaces.delete('duplicate')
+  spaces.set('queue-workspace', { id: 'queue-workspace', path: q.directory, sessionIds: [] })
+  await assert.rejects(invokeExternal({ op: 'create', workspaceId: 'queue-workspace' }), /overlaps/)
+  const named = await invokeExternal({ op: 'create', workspace: registered.title, model: 'test/other', reasoningEffort: 'low' })
+  assert.deepEqual(named, { sessionId: named.sessionId, workspaceId, workspace: project, selected: selection })
+  assert.deepEqual(registered.sessionIds, [named.sessionId])
+  assert.equal((await invokeExternal({ op: 'send', sessionId: named.sessionId, text: 'external reply' })).accepted, true)
+  assert.deepEqual(requests.at(-1), selection)
+  const derived = await invokeExternal({ op: 'create', folder: 'experiment-external-project' })
+  assert.equal(derived.workspaceId, workspaceId)
+  assert.equal((await invokeExternal({ op: 'create', workspaceId })).workspace, project)
+  const fresh = await invokeExternal({ op: 'create', folder: 'external-fresh', existing: false })
+  assert.equal(fresh.workspace, join(blind.directory, 'external-fresh'))
+  await assert.rejects(invokeExternal({ op: 'create', folder: 'external-auto', existing: true }), /not registered/)
+  const automatic = await invokeExternal({ op: 'create', folder: 'external-auto' })
+  assert.equal(automatic.workspace, join(blind.directory, 'external-auto'))
+  const restoredExternal = await external()
+  assert.equal((await restoredExternal({ op: 'result', sessionId: named.sessionId })).reply, 'external reply')
+  assert.equal((await restoredExternal({ op: 'history', sessionId: named.sessionId })).messages.at(-1).text, 'external reply')
+  assert.equal((await restoredExternal({ op: 'set_model', sessionId: named.sessionId, reasoningEffort: 'high' })).selected.reasoningEffort, 'high')
+  const openController = createController(ctx, experiment, blind, { store: await bindingStore(q, experiment, blind, spaces) })
+  let ordinaryTool
+  registerSessionControl({ ...ctx, tools: { register: definition => { ordinaryTool = definition } } }, () => openController.ordinary)
+  const createdInternally = await ordinaryTool.execute({ op: 'create', workspaceId, model: 'test/other', reasoningEffort: 'low' },
+    { agent: ordinary, signal: signal() })
+  assert.equal(createdInternally.workspaceId, workspaceId)
+  assert.deepEqual((await restoredExternal({ op: 'get_model', sessionId: createdInternally.sessionId })).selected, selection)
+  registered.sessionIds = []
+  assert.equal((await restoredExternal({ op: 'status', sessionId: named.sessionId })).running, false)
+  assert.equal((await bindingStore(q, experiment, blind, spaces)).records.some(row => row.id === named.sessionId), false)
 })
 
 test('trace pages are bounded and do not export tool arguments, bodies, or other turns', () => {
