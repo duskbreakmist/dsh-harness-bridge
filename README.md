@@ -6,7 +6,7 @@
 
 ## 本地目录安装
 
-在桌面应用的「插件 → 添加插件」中输入仓库根目录的绝对路径，确认安装后启用。目录链接安装请保留仓库位置。先完整退出 Desktop，使用 git pull --ff-only 更新本地代码，检查变更后重新启动。若包声明或依赖变化，请重新登记该目录。目录链接不会自动跟随远端发布。
+在桌面应用的「插件 → 添加插件」中输入仓库根目录的绝对路径，确认安装后启用。目录链接安装请保留仓库位置。先完整退出 Desktop，在该仓库运行 ./scripts/update.ps1 快进到最新稳定版标签，或使用 git pull --ff-only 跟随主分支，检查变更后重新启动。若包声明或依赖变化，请重新登记该目录。目录链接不会自动跟随远端发布。
 
 ## 本地安装脚本
 
@@ -16,7 +16,7 @@
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.1.0.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.1.1.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -37,7 +37,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.1.0.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.1.1.tgz).Path
 ```
 
 ## 选择工作区
@@ -84,7 +84,7 @@ node ./native_client.mjs cancel $id
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.1.0 -Reinstall
+./scripts/update.ps1 -Tag v0.1.1 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -102,7 +102,7 @@ node ./native_client.mjs cancel $id
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.1.0.tgz
+node scripts/check-package.mjs harness-dsh-native-0.1.1.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

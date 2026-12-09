@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,7 @@ function signal() {
 }
 
 async function setup(t) {
-  const temp = await mkdtemp(join(tmpdir(), 'dsh-native-'))
+  const temp = await mkdtemp(join(await realpath(tmpdir()), 'dsh-native-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   const root = join(temp, 'experiment')
   const queue = join(temp, 'experiment.dsh-harness-queue')

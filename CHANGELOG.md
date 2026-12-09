@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Resolve the real test temporary directory on Windows runners without relaxing the runtime path checks.
+- Add an update path that preserves a linked local installation.
+
 ## 0.1.0
 
 - First standalone release of the DSH Desktop Host bridge and local Node.js client.

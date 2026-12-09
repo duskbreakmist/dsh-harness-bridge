@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, realpath, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -12,7 +12,7 @@ import { openDirectory, openQueue } from './paths.mjs'
 import { processOne, startQueue } from './queue.mjs'
 
 async function setup(t) {
-  const temp = await mkdtemp(join(tmpdir(), 'dsh-client-'))
+  const temp = await mkdtemp(join(await realpath(tmpdir()), 'dsh-client-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   const root = join(temp, 'experiment')
   await mkdir(root)

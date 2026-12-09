@@ -35,7 +35,26 @@ if ($CheckOnly) { return }
 if (!(Test-Path -LiteralPath (Join-Path $profileDir 'package.json'))) { throw 'Initialize DSH Desktop first.' }
 if ($installed -eq $target -and !$Reinstall) { Write-Output 'Already installed.'; return }
 if ($installed -and ([semver]$installed -gt [semver]$target) -and !$AllowDowngrade) { throw 'Use -AllowDowngrade for an explicit rollback.' }
-if (Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue) { throw 'Fully quit Desktop before installing.' }
+$desktop = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
+if ($desktop -and !$env:DSH_HOME) { throw 'Fully quit Desktop before installing.' }
+$linked = Get-Item -LiteralPath (Split-Path $manifest) -ErrorAction SilentlyContinue
+if ($linked.LinkType) {
+    $source = (Get-Item -LiteralPath (Split-Path $PSScriptRoot)).FullName
+    if ((Get-Item -LiteralPath $linked.Target).FullName -ne $source) { throw 'Run update.ps1 from the linked checkout.' }
+    $origin = git -C $source remote get-url origin
+    if ($LASTEXITCODE -or $origin -notin @("https://github.com/$repo","https://github.com/$repo.git","git@github.com:$repo.git")) { throw 'Unexpected origin.' }
+    $dirty = git -C $source status --porcelain
+    if ($LASTEXITCODE -or $dirty) { throw 'Commit or set aside local work first.' }
+    if ($installed -and ([semver]$installed -gt [semver]$target)) { throw 'Rollback a linked installation by checking out the intended tag explicitly.' }
+    git -C $source fetch origin "refs/tags/$Tag" --no-tags
+    if ($LASTEXITCODE) { throw 'Cannot fetch release.' }
+    $next = git -C $source show FETCH_HEAD:package.json | ConvertFrom-Json
+    if ($LASTEXITCODE -or $next.version -cne $target -or $next.name -cne $package -or $next.engines.dsh -cne $version) { throw 'Invalid target.' }
+    git -C $source merge --ff-only FETCH_HEAD
+    if ($LASTEXITCODE -or (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $target) { throw 'Linked update incomplete.' }
+    Write-Output "Updated linked checkout to $Tag. Restart Desktop."
+    return
+}
 # Keep the exact tarball. pnpm may reference it again when resolving this profile.
 $cache = Join-Path $homeDir "bridge-releases/$Tag"
 $null = New-Item -ItemType Directory -Path $cache -Force
