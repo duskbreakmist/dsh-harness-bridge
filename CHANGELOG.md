@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- Add event-driven background run/send, persisted at-most-once parent notifications and dismiss.
+- Includes the 0.4.0 local preview changes. The desktop wake-up flow still needs live validation.
+
+## 0.4.0 (local preview)
+
+- Opt in to natural-language delegation in a configured desktop workspace with allowWorkspaceParents. Add the bridge-delegate skill.
+- Open a new chat in an existing registered trial workspace with existing=true. Preserve the fresh-directory default.
+- Restore validated parent and child bindings after restart, list children, and return trace metadata together with completed replies.
+
 ## 0.3.1
 
 - First public release of separate child workspaces. Each run or create allocates a fresh directory instead of sharing the parent's files.

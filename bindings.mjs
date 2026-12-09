@@ -1,0 +1,48 @@
+import { readFile, writeFile, rename, lstat } from 'node:fs/promises'
+import { join, basename } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { checkDirectory, openDirectory, Refusal } from './paths.mjs'
+import { validFolder } from './queue.mjs'
+
+const idPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+const identity = d => String(d.dev) + ':' + String(d.ino)
+
+// 控制记录只保留身份、目录指纹、配额和最近请求号，不保存对话或工具正文。
+export async function bindingStore(queue, experiment, blindRoot) {
+  const path = join(queue.directory, 'bindings-v1.json')
+  const roots = [identity(experiment), identity(blindRoot)].join('/')
+  const records = []
+  await checkDirectory(queue)
+  try {
+    const stat = await lstat(path)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1048576) throw new Refusal('invalid binding file')
+    const data = JSON.parse(await readFile(path, 'utf8'))
+    if (data.roots === roots && Array.isArray(data.bindings)) {
+      for (const item of data.bindings) {
+        if (!idPattern.test(item.id) || typeof item.workspaceId !== 'string') continue
+        if (item.owner && (!idPattern.test(item.owner) || !validFolder(item.folder))) continue
+        if (!item.owner && item.folder) continue
+        let directory = experiment
+        if (item.owner) {
+          try { directory = await openDirectory(join(blindRoot.directory, item.folder)) } catch { continue }
+        }
+        if (identity(directory) === item.identity) records.push({ ...item, directory })
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  return {
+    records,
+    async save(bindings) {
+      await checkDirectory(queue)
+      const temp = join(queue.directory, randomUUID() + '.binding-tmp')
+      const rows = bindings.map(({ directory, ...row }) => ({
+        ...row, identity: identity(directory), folder: row.owner ? basename(directory.directory) : undefined,
+      }))
+      await writeFile(temp, JSON.stringify({ roots, bindings: rows }), { flag: 'wx', mode: 0o600 })
+      await checkDirectory(queue)
+      await rename(temp, path)
+    },
+  }
+}

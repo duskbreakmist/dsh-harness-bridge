@@ -18,7 +18,7 @@
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.3.1.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.5.0.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -39,7 +39,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.3.1.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.5.0.tgz).Path
 ```
 
 ## 选择工作区
@@ -61,9 +61,25 @@ $env:DSH_HARNESS_EXPERIMENT_ROOT = $root
     experimentRoot: 'D:/Private/DshBridge/experiment'
 ```
 
+## 直接用自然语言委派
+
+可信工作区可在上述 config 下添加 `allowWorkspaceParents: true`，保存后完全重启 DSH。默认关闭。开启后，配置的 experimentRoot 内启用 workspace-write 和 ask 的普通桌面对话也能委派，包括升级前已有的对话。该配置会授权这个工作区中的所有合格对话，不能在不可信项目上开启。子工作区与其他目录均不获授权。只需单个父会话时保留默认配置，用 create_parent。
+
+例如，已有工作区 test01 时，可直接输入「在 test01 里开个新对话查询今天的天气，把结果和工具调用链发给我」。插件注册了 [bridge-delegate 技能](SKILL.md) 和原生工具。支持三种操作。
+
+- 新建盲测目录并开新对话。默认模式，目录必须不存在。
+- 在已有工作区另开对话。指定 `existing:true` 和 folder，仅接受 blindRoot 下已登记的直接子目录。保留目录文件，不继承其他对话，不能视作干净盲测。
+- 继续以前的子对话。用 children 列出本父对话的绑定，再用 send 续聊，trace 和 result 可只读复查。
+
+## 子任务完成后自动唤醒
+
+在已授权的父对话中说「在 test01 里开一个后台对话做任务，派发后结束本轮，做完自动回来汇报结果和调用链」。技能优先使用 `background:true`，原生工具保留同步兼容。插件监听完成事件，不需要父模型反复查询。通知会在原父对话启动一个新轮次，消耗模型额度。若存在待审批操作，先处理审批。
+
+通过 children 查看待发状态，dismiss 只撤销通知，cancel 同时请求停止子任务。待发通知在插件重启后按已验证绑定恢复。为防止重复计费，投递状态不明时不重试，按 [Agent 指南](AGENT.md) 手动复核。
+
 ## 独立盲测工作区
 
-每个子对话都会创建空目录并将它注册成自己的 DSH 工作区。默认根为 `<experimentRoot>.blind`，与父工作区、控制队列并列。可在上方 config 下增加 `blindRoot: 'D:/Private/DshBridge/trials'`，指定一个已存在、与前两者互不包含的可信本地目录。新目录名由父对话传 folder 或自动生成。禁止复用目录。没有跨目录读权限隔离保证，强保密测试请用隔离账号或虚拟机。详见 [Agent 指南](AGENT.md)。
+默认模式会创建空目录并将它注册成自己的 DSH 工作区。默认根为 `<experimentRoot>.blind`，与父工作区、控制队列并列。可在上方 config 下增加 `blindRoot: 'D:/Private/DshBridge/trials'`，指定一个已存在、与前两者互不包含的可信本地目录。新目录名由父对话传 folder 或自动生成。复用已有目录必须显式指定 existing。没有跨目录读权限隔离保证，强保密测试请用隔离账号或虚拟机。详见 [Agent 指南](AGENT.md)。
 
 ## 从脚本操作桌面会话
 
@@ -94,7 +110,7 @@ node ./native_client.mjs cancel $id
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.3.1 -Reinstall
+./scripts/update.ps1 -Tag v0.5.0 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -102,7 +118,7 @@ node ./native_client.mjs cancel $id
 
 ## 安全与隐私
 
-- 每次加载只管理当前实例自己创建的会话，最多 64 个。重启后旧聊天仍可在桌面查看。Host 要求工作区写入权限和按需审批。插件不读取登录凭据。
+- 同时驻留的受管会话创建上限为 64。重启后从可信队列的 bindings-v1.json 恢复本版记录的绑定，核对根目录指纹、宿主成员与工作目录。旧版本未记录的子关系不自动认领。Host 要求工作区写入权限和按需审批。插件不读取登录凭据。
 - 有队列写权限的进程可以提交提示词、消耗模型额度，模型也可能调用工具。队列路径不是密码。文件权限依赖操作系统，Windows 应检查 NTFS ACL。不要将工作区或队列置于公共目录、云同步目录或被测仓库内。
 - 请求以明文短暂落盘，正常处理后清除已认领的原始输入。异常退出、未认领或文件被替换时可能有残留。认领标记、响应及 DSH 自己的对话历史会保留。不要提交密钥。桌面会按当前模型设置将提示发给服务提供方。
 - 超时可能意味着请求仍会执行。先检查同一请求 ID 的响应文件和 UI，避免重复提交。详情见 [安全说明](SECURITY.md)。
@@ -112,7 +128,7 @@ node ./native_client.mjs cancel $id
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.3.1.tgz
+node scripts/check-package.mjs harness-dsh-native-0.5.0.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

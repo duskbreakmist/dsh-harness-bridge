@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.3.1",
+  "version": "0.5.0",
   "description": "Local Harness experiment queue for the DSH Desktop Host",
   "license": "UNLICENSED",
   "repository": {
@@ -20,6 +20,10 @@
     "cordis.patch.yml",
     "index.mjs",
     "child.mjs",
+    "wake.mjs",
+    "bindings.mjs",
+    "skill.mjs",
+    "SKILL.md",
     "trace.mjs",
     "updates.mjs",
     "AGENT.md",
@@ -28,7 +32,7 @@
     "queue.mjs"
   ],
   "scripts": {
-    "test": "node --test test.mjs test_native_client.mjs"
+    "test": "node --test test.mjs test_native_client.mjs test_wake.mjs"
   },
   "dsh": {
     "bundle": {

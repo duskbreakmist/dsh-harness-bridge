@@ -1,5 +1,8 @@
 import { mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { installWakeups } from './wake.mjs'
+import { bindingStore } from './bindings.mjs'
+import { registerSkill } from './skill.mjs'
 import { traceTurn } from './trace.mjs'
 import { registerUpdates } from './updates.mjs'
 import { randomUUID } from 'node:crypto'
@@ -18,12 +21,62 @@ function acceptedPreset(permissions) {
   return preset?.sandbox === 'workspace-write' && preset.approval === 'ask'
 }
 
-export function createController(ctx, experiment, blindRoot) {
-  const parents = new WeakMap()
+export function createController(ctx, experiment, blindRoot, options = {}) {
+  const parents = new Map()
+  const imported = new Set()
+  const workspaceGrants = new Set()
+  const { store, allowWorkspaceParents = false } = options
+  const watches = new Map()
   const owners = new Map()
   const requests = new Map()
   const sessionIds = new Map()
   const { agents, permissionPresets, sessionController, workingDirectory, workspaceController, workspaceRegistry } = ctx
+
+  function grant(id, sent = 0, created = 0) {
+    const parent = { id, children: new Set(), created, sent }
+    parents.set(id, parent)
+    return parent
+  }
+  for (const row of store?.records ?? []) {
+    if (row.owner || (row.imported && !allowWorkspaceParents)) continue
+    if (row.imported) imported.add(row.id)
+    sessionIds.set(row.id, { workspaceId: row.workspaceId, directory: experiment })
+    if (row.workspaceGrant) workspaceGrants.add(row.id)
+    if (row.parent && (!row.workspaceGrant || allowWorkspaceParents)) grant(row.id, row.sent, row.created)
+    if (row.request) requests.set(row.id, row.request)
+  }
+  for (const row of store?.records ?? []) {
+    const parent = parents.get(row.owner)
+    if (!parent || sessionIds.has(row.id)) continue
+    sessionIds.set(row.id, { workspaceId: row.workspaceId, directory: row.directory })
+    parent.children.add(row.id)
+    owners.set(row.id, parent)
+    if (row.watch?.request && row.watch.request === row.request && Number.isSafeInteger(row.watch.parentTurn)) {
+      watches.set(row.id, row.watch)
+    }
+    if (row.request) requests.set(row.id, row.request)
+  }
+  async function save() {
+    if (!store) return
+    await store.save([...sessionIds].map(([id, binding]) => ({
+      id, ...binding, imported: imported.has(id), parent: parents.has(id),
+      workspaceGrant: workspaceGrants.has(id),
+      owner: owners.get(id)?.id, request: requests.get(id), watch: watches.get(id),
+      created: parents.get(id)?.created, sent: parents.get(id)?.sent,
+    })))
+  }
+
+  // 普通桌面对话须由操作者显式开启工作区授权。只认宿主的实时身份和工作区成员表。
+  function eligible(session) {
+    if (!allowWorkspaceParents || !sessionIdPattern.test(session?.id) || owners.has(session.id) ||
+        agents.get(session.id)?.session !== session || !acceptedPreset(permissionPresets) ||
+        permissionPresets.current(session) !== 'workspace-write') return
+    return workspaceRegistry.list().find(w => relative(experiment.directory, w.path) === '' &&
+      w.sessionIds.includes(session.id))
+  }
+  function parentOf(session) {
+    return parents.get(session?.id)
+  }
 
   async function checkSession(sessionId) {
     const binding = sessionIds.get(sessionId)
@@ -32,8 +85,12 @@ export function createController(ctx, experiment, blindRoot) {
     await checkDirectory(directory)
     const root = directory.directory
     const workspace = workspaceRegistry.get(workspaceId)
+    if (!workspace?.sessionIds?.includes(sessionId) || relative(root, workspace.path) !== '') {
+      throw new Refusal('session outside this experiment or workspace binding no longer matches')
+    }
+    if (!agents.get(sessionId)) await sessionController.resolveAgent?.(sessionId)
     const agent = agents.get(sessionId)
-    if (!agent || !workspace?.sessionIds?.includes(sessionId) || relative(root, workspace.path) !== '') {
+    if (!agent || agent.session.id && agent.session.id !== sessionId) {
       throw new Refusal('session is outside this experiment or no longer active in the Host')
     }
     const cwd = workingDirectory.get(agent.session)
@@ -48,29 +105,53 @@ export function createController(ctx, experiment, blindRoot) {
 
   // 只串行化短操作。子任务等待期间，外部控制器仍可查询或取消。
   let tail = Promise.resolve()
-  function execute(request, signal, requestId = randomUUID(), caller) {
-    const operation = tail.then(() => dispatch(request, signal, requestId, caller))
+  function serialize(task) {
+    const operation = tail.then(task)
     tail = operation.catch(() => {})
     return operation
   }
-  execute.isParent = session => parents.has(session)
+  const schedule = options.lifetime && installWakeups({
+    host: ctx, signal: options.lifetime, watches, owners, requests, serialize, checkSession, save,
+    permitted: session => acceptedPreset(permissionPresets) && permissionPresets.current(session) === 'workspace-write',
+  })
+  function execute(request, signal, requestId = randomUUID(), caller) {
+    return serialize(() => dispatch(request, signal, requestId, caller))
+  }
+  execute.isParent = session => !!session && (!!parentOf(session) || !!eligible(session))
   return execute
 
   async function dispatch(request, signal, requestId, caller) {
     signal.throwIfAborted()
     await checkDirectory(experiment)
-    const parent = caller && parents.get(caller)
+    let parent = caller && parentOf(caller)
+    if (caller && !parent) {
+      const workspace = eligible(caller)
+      if (!workspace) throw new Refusal('parent not authorized')
+      if (!sessionIds.has(caller.id)) {
+        sessionIds.set(caller.id, { workspaceId: workspace.id, directory: experiment })
+        imported.add(caller.id)
+      }
+      workspaceGrants.add(caller.id)
+      parent = grant(caller.id)
+    }
+    if (!caller && imported.has(request.sessionId)) throw new Refusal('desktop-only parent')
     if (caller !== undefined) {
       if (!parent || await checkSession(parent.id) !== caller || !acceptedPreset(permissionPresets) ||
           permissionPresets.current(caller) !== 'workspace-write') throw new Refusal('parent not authorized')
+      if (request.op === 'children') {
+        return { children: [...parent.children].map(sessionId => ({
+          sessionId, workspace: sessionIds.get(sessionId).directory.directory, wakePending: watches.has(sessionId),
+        })) }
+      }
       if (request.op === 'create') {
         if (parent.created >= 4) throw new Refusal('child limit reached')
       } else if (!parent.children.has(request.sessionId)) throw new Refusal('not your child')
       if (request.op === 'send' && parent.sent >= 8) throw new Refusal('send limit reached')
     }
-    if (!parent && request.folder !== undefined) throw new Refusal('folder requires parent tool')
+    if (!parent && (request.background !== undefined || request.op === 'dismiss')) throw new Refusal('parent tool required')
+    if (!parent && (request.op === 'children' || request.folder !== undefined || request.existing !== undefined)) throw new Refusal('folder requires parent tool')
     if (request.op === 'create' || request.op === 'create_parent') {
-      if (sessionIds.size >= 64) throw new Refusal('session limit reached')
+      if ([...sessionIds.keys()].filter(id => agents.get(id)).length >= 64) throw new Refusal('session limit reached')
       if (!acceptedPreset(permissionPresets)) throw new Refusal('workspace-write preset requires approval policy ask')
       let directory = experiment
       if (parent) {
@@ -79,8 +160,16 @@ export function createController(ctx, experiment, blindRoot) {
         const name = request.folder ?? ('trial-' + randomUUID())
         if (!validFolder(name)) throw new Refusal('invalid new folder name')
         const target = join(blindRoot.directory, name)
-        // 独占创建，拒绝复用已有目录和链接。失败后保留现场，不自动删除。
-        try { await mkdir(target, { mode: 0o700 }) } catch { throw new Refusal('folder already exists or is unavailable') }
+        if (request.existing) {
+          // 只复用已登记在盲测根正下方的工作区，不接管其中任何旧对话。
+          if (!workspaceRegistry.list().some(w => relative(target, w.path) === '')) {
+            throw new Refusal('existing workspace not registered under blindRoot')
+          }
+        } else {
+          try { await mkdir(target, { mode: 0o700 }) } catch {
+            throw new Refusal('folder unavailable; only for a requested existing workspace use existing:true')
+          }
+        }
         await checkDirectory(blindRoot)
         directory = await openDirectory(target)
       }
@@ -106,8 +195,9 @@ export function createController(ctx, experiment, blindRoot) {
         parent.created++
         owners.set(sessionId, parent)
       } else if (request.op === 'create_parent') {
-        parents.set(agents.get(sessionId).session, { id: sessionId, children: new Set(), created: 0, sent: 0 })
+        grant(sessionId)
       }
+      await save()
       return parent ? { sessionId, workspace: directory.directory } : { sessionId }
     }
 
@@ -115,7 +205,12 @@ export function createController(ctx, experiment, blindRoot) {
     if (parent && owners.get(request.sessionId) !== parent) throw new Refusal('not your child')
     const sessionRef = { sessionId: request.sessionId }
     signal.throwIfAborted()
-    if (request.op === 'cancel') return await sessionController.cancel(sessionRef)
+    if (request.op === 'cancel' || request.op === 'dismiss') {
+      const removed = watches.delete(request.sessionId)
+      if (removed) await save()
+      if (request.op === 'dismiss') return { dismissed: removed }
+      return await sessionController.cancel(sessionRef)
+    }
     const state = await sessionController.state(sessionRef, signal)
     if (request.op === 'trace') return traceTurn(live.snapshotEvents(), request.turn, request.offset)
     if (request.op === 'result') return readResult(live, requests.get(request.sessionId), state)
@@ -138,15 +233,26 @@ export function createController(ctx, experiment, blindRoot) {
     }
     signal.throwIfAborted()
     if (request.op !== 'send') throw new Refusal('unknown operation')
+    if (watches.has(request.sessionId)) throw new Refusal('notification pending; use dismiss before continuing')
+    const parentTurn = request.background && caller.snapshotEvents().findLast(e => e.type === 'turn/start')?.data.turn
+    if (request.background && (!schedule || !Number.isSafeInteger(parentTurn))) throw new Refusal('background requires a live parent turn')
     if (parent) parent.sent++
     requests.delete(request.sessionId)
+    await save()
     const response = await sessionController.prompt({
       ...sessionRef,
       requestId,
       mode: 'queue',
       content: [{ type: 'text', text: request.text }],
     }, signal)
-    if (response.accepted) requests.set(request.sessionId, requestId)
+    if (response.accepted) {
+      requests.set(request.sessionId, requestId)
+      if (request.background) {
+        watches.set(request.sessionId, { request: requestId, parentTurn })
+        schedule(request.sessionId)
+      }
+    }
+    await save()
     return response
   }
 }
@@ -169,6 +275,7 @@ export async function prepareRoot(experiment, configured) {
 }
 
 export default function apply(ctx, config = {}) {
+  ctx.inject(['skills'], host => registerSkill(host))
   ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
   const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
   if (!configured) return
@@ -181,7 +288,10 @@ export default function apply(ctx, config = {}) {
         const queue = await openQueue(experiment)
         if (!stop.signal.aborted) {
           const blindRoot = await prepareRoot(experiment, config.blindRoot)
-          const execute = createController(host, experiment, blindRoot)
+          const store = await bindingStore(queue, experiment, blindRoot)
+          const execute = createController(host, experiment, blindRoot, {
+            store, lifetime: stop.signal, allowWorkspaceParents: config.allowWorkspaceParents === true,
+          })
           host.tools.register(childTool(execute, stop.signal), {
             when: ({ agent }) => execute.isParent(agent?.session),
           })

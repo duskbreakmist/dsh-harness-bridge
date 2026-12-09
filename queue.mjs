@@ -9,11 +9,13 @@ const requestName = new RegExp('^(' + uuid + ')\\.request\\.json$')
 const sessionId = new RegExp('^session-' + uuid + '$')
 const operations = {
   create: ['op'],
+  children: ['op'],
   create_parent: ['op'],
   trace: ['op', 'sessionId'],
   result: ['op', 'sessionId'],
   status: ['op', 'sessionId'],
   send: ['op', 'sessionId', 'text'],
+  dismiss: ['op', 'sessionId'],
   cancel: ['op', 'sessionId'],
 }
 
@@ -38,7 +40,12 @@ export function parseRequest(input) {
     }
   }
   if (request?.op === 'create' && Object.hasOwn(request, 'folder') && !validFolder(request.folder)) throw new Refusal('invalid new folder name')
-  const optional = request?.op === 'trace' ? ['turn', 'offset'] : request?.op === 'create' ? ['folder'] : []
+  if (request?.op === 'create' && Object.hasOwn(request, 'existing') &&
+      (typeof request.existing !== 'boolean' || (request.existing && !validFolder(request.folder)))) throw new Refusal('existing needs a folder')
+  if (request?.op === 'send' && Object.hasOwn(request, 'background') && typeof request.background !== 'boolean') {
+    throw new Refusal('background must be boolean')
+  }
+  const optional = request?.op === 'send' ? ['background'] : request?.op === 'trace' ? ['turn', 'offset'] : request?.op === 'create' ? ['folder', 'existing'] : []
   if (!expected || Object.keys(request).some(key => !expected.includes(key) && !optional.includes(key)) || !expected.every(key => Object.hasOwn(request, key))) {
     throw new Refusal('unsupported operation or fields')
   }

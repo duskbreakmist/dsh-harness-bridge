@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { childTool, readResult } from './child.mjs'
 import { registerUpdates, newer } from './updates.mjs'
+import { bindingStore } from './bindings.mjs'
 import { traceTurn } from './trace.mjs'
 import { createController, prepareRoot } from './index.mjs'
 import { checkDirectory, openDirectory } from './paths.mjs'
@@ -206,9 +207,10 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   const { root } = await setup(t)
   const agents = new Map()
   const spaces = new Map()
+  spaces.list = () => [...spaces.values()]
   const ctx = {
     agents, workspaceController: { create: ({ path }) => {
-      if (!spaces.has(path)) spaces.set(path, { workspaceId: path, sessionIds: [], path })
+      if (!spaces.has(path)) spaces.set(path, { id: path, workspaceId: path, sessionIds: [], path })
       return { workspace: spaces.get(path) }
     } }, workspaceRegistry: spaces,
     workingDirectory: { get: session => session.path },
@@ -219,7 +221,7 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
         const workspace = spaces.get(workspaceId)
         const sessionId = 'session-' + randomUUID()
         workspace.sessionIds.push(sessionId)
-        agents.set(sessionId, { session: { path: workspaceId, events: [], snapshotEvents() { return this.events } } })
+        agents.set(sessionId, { session: { id: sessionId, path: workspaceId, events: [], snapshotEvents() { return this.events } } })
         return { sessionId }
       },
       state: () => ({ pendingInput: [], queue: [], running: false }),
@@ -266,11 +268,32 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   }
   for (let turn = 2; turn <= 8; turn++) {
     const text = 'reply-' + turn
-    assert.deepEqual(await invoke(parent, { op: 'send', sessionId, text }), { turn, sessionId, status: 'completed', reply: text })
+    const { trace, ...reply } = await invoke(parent, { op: 'send', sessionId, text })
+    assert.equal(trace.turn, turn)
+    assert.deepEqual(reply, { turn, sessionId, status: 'completed', reply: text })
   }
   assert.match((await invoke(parent, { op: 'send', sessionId, text: 'x' })).error, /send limit/)
   await Promise.all(Array.from({ length: 6 }, () => invoke(parent, { op: 'create' })))
   assert.equal(agents.size, 7)
+  const q = await openDirectory(root + '.dsh-harness-queue')
+  const reload = async allowWorkspaceParents => childTool(createController(ctx, experiment, blind, {
+    store: await bindingStore(q, experiment, blind), allowWorkspaceParents,
+  }), signal())
+  const current = await reload(true)
+  const run = (tool, args) => tool.execute(args, { agent: ordinary, signal: signal() })
+  const request = { op: 'run', folder: 'case1', existing: true, text: 'fresh' }
+  assert.equal((await run(current, { ...request, folder: 'unregistered' })).status, 'error')
+  const child = await run(current, request)
+  assert.equal(child.reply, 'fresh')
+  assert.notEqual(child.sessionId, first.sessionId)
+  assert.equal(child.workspace, first.workspace)
+  const restored = await reload(true)
+  assert.equal((await run(restored, { op: 'children' })).children[0].sessionId, child.sessionId)
+  assert.equal((await run(restored, { op: 'result', sessionId: child.sessionId })).reply, 'fresh')
+  await assert.rejects(run(await reload(false), request), /not authorized/)
+  await assert.rejects(restored.execute(request, { agent: agents.get(child.sessionId), signal: signal() }), /not authorized/)
+  const another = await make('create')
+  assert.equal((await current.execute({ op: 'children' }, { agent: another, signal: signal() })).children.length, 0)
   const stopped = new AbortController()
   stopped.abort()
   await assert.rejects(tool.execute({ op: 'create' }, { agent: other, signal: stopped.signal }), /abort/i)
