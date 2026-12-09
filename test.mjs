@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { childTool, readResult } from './child.mjs'
 import { registerUpdates, newer } from './updates.mjs'
+import { registerSessionRead } from './session_read.mjs'
+import { registerSessionControl } from './session_control.mjs'
+import { registerEffortCommand, registerSessionModel } from './model_selection.mjs'
 import { bindingStore } from './bindings.mjs'
 import { traceTurn } from './trace.mjs'
 import { createController, prepareRoot } from './index.mjs'
@@ -27,6 +30,162 @@ async function setup(t) {
 }
 
 const bytes = value => Buffer.from(JSON.stringify(value))
+
+function sessionReadFixture(observeSession) {
+  const agent = { session: { id: 'session-' + randomUUID() } }
+  const sessionId = 'session-' + randomUUID()
+  let tool
+  registerSessionRead({
+    tools: { register(definition) { tool = definition } },
+    agents: new Map([[agent.session.id, agent]]),
+    sessionQuery: { observeSession },
+  })
+  return { agent, sessionId, invoke: (args = {}, abort = signal()) => tool.execute({ sessionId, ...args }, { agent, signal: abort }) }
+}
+
+test('reads ordinary session history directly and resolves a sent request to its own turn', async () => {
+  const requestId = randomUUID()
+  let reads = 0, disposed = 0
+  const fixture = sessionReadFixture((id, options) => {
+    assert.equal(id, fixture.sessionId)
+    assert.equal(options.projectionMode, 'none')
+    reads++
+    const event = (time, type, data, extra) => ({ time, seq: time, type, data, ...extra })
+    const content = text => [{ type: 'text', text }]
+    return {
+      events: [
+        event(1, 'turn/start', { turn: 1 }),
+        event(2, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+        event(10, 'turn/start', { turn: 2 }),
+        event(11, 'user/message', { source: { kind: 'user', rpcId: requestId }, content: content('question') }),
+        event(12, 'user/message', { source: { kind: 'notification' }, content: content('internal notice') }),
+        event(13, 'system/message', { message: { content: content('system instructions') } }),
+        event(15, 'tool/call', { name: 'fetch', callId: 'call-1', args: 'private args' }),
+        event(20, 'tool/result', { message: { toolCallId: 'call-1', content: content('raw result') } }),
+        event(21, 'assistant/message', { turn: 2, message: { content: [
+          { type: 'reasoning', text: 'private reasoning' }, ...content('answer'),
+        ] } }),
+        event(24, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+        event(25, 'turn/start', { turn: 3 }),
+      ],
+      [Symbol.dispose]() { disposed++ },
+    }
+  })
+  const value = await fixture.invoke({ requestId })
+  assert.equal(value.status, 'ok')
+  assert.equal(value.requestId, requestId)
+  assert.equal(value.turn, 2)
+  assert.equal(value.previousTurn, 1)
+  assert.equal(value.nextTurn, 3)
+  assert.deepEqual(value.messages, [{ role: 'user', text: 'question' }, { role: 'assistant', text: 'answer' }])
+  assert.equal(value.trace.elapsed_ms, 14)
+  assert.equal(value.trace.events[0].duration_ms, 5)
+  assert.equal(value.trace.events[0].tool, 'fetch')
+  assert.doesNotMatch(JSON.stringify(value), /private args|raw result|private reasoning|internal notice|system instructions/)
+  assert.equal(reads, 1)
+  assert.equal(disposed, 1)
+  assert.equal((await fixture.invoke()).turn, 3)
+  assert.equal((await fixture.invoke({ requestId: randomUUID() })).status, 'request_unavailable')
+  assert.equal((await fixture.invoke({ requestId, turn: 2 })).status, 'invalid_request')
+})
+
+test('history read reports missing sessions and does not read after cancellation', async () => {
+  const abort = new AbortController()
+  let reads = 0
+  const fixture = sessionReadFixture(() => {
+    reads++
+    throw Object.assign(Error(), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  })
+  assert.deepEqual(await fixture.invoke(), { status: 'session_unavailable' })
+  abort.abort()
+  await assert.rejects(fixture.invoke({}, abort.signal), { name: 'AbortError' })
+  assert.deepEqual(await fixture.invoke({ offset: 40 }), { status: 'invalid_request' })
+  assert.equal(reads, 1)
+})
+
+test('ordinary sessions send, continue, inspect and cancel unrelated existing sessions by ID', async () => {
+  let tool
+  const caller = { session: { id: 'session-' + randomUUID() } }
+  const target = 'session-' + randomUUID()
+  const sent = [], cancelled = []
+  registerSessionControl({
+    tools: { register(definition) { tool = definition } },
+    agents: new Map([[caller.session.id, caller]]),
+    sessionController: {
+      prompt(request) {
+        if (request.sessionId !== target) throw Object.assign(Error(), { code: 'session/not-found' })
+        sent.push(request)
+        return { accepted: true }
+      },
+      cancel(ref) { cancelled.push(ref); return { accepted: true } },
+      state: () => ({ active: true, running: true, queue: [{ content: 'private' }], pendingInput: ['approval'] }),
+    },
+  })
+  const invoke = args => tool.execute({ sessionId: target, ...args }, { agent: caller, signal: signal() })
+  const first = await invoke({ op: 'send', text: 'new message' })
+  const next = await invoke({ op: 'continue', text: 'follow-up' })
+  const resumed = await invoke({ op: 'continue' })
+  assert.deepEqual([first.status, next.status, resumed.status], ['accepted', 'accepted', 'accepted'])
+  assert.equal(new Set([first.requestId, next.requestId, resumed.requestId]).size, 3)
+  assert.deepEqual(sent, [
+    { sessionId: target, requestId: first.requestId, mode: 'queue', content: [{ type: 'text', text: 'new message' }] },
+    { sessionId: target, requestId: next.requestId, mode: 'queue', content: [{ type: 'text', text: 'follow-up' }] },
+    { sessionId: target, requestId: resumed.requestId, mode: 'queue', content: [] },
+  ])
+  assert.deepEqual(await invoke({ op: 'status' }), {
+    sessionId: target, status: 'ok', active: true, running: true, queued: 1, pendingInput: 1,
+  })
+  assert.equal((await invoke({ op: 'cancel' })).status, 'cancel_requested')
+  assert.deepEqual(cancelled, [{ sessionId: target }])
+  assert.equal((await invoke({ op: 'send', text: '/test' })).status, 'invalid_request')
+  assert.equal((await invoke({ op: 'send', sessionId: 'session-' + randomUUID(), text: 'missing' })).status, 'session_unavailable')
+  assert.equal(sent.length, 3)
+})
+
+test('ordinary sessions can select their own model or adjust an existing unrelated session', async () => {
+  const original = Object.freeze({ provider: 'test', model: 'flash', reasoningEffort: 'high' })
+  const make = () => {
+    let selected = original
+    return {
+      session: { id: 'session-' + randomUUID() },
+      model: { current: () => selected, select: value => { selected = value } },
+    }
+  }
+  const current = make(), other = make(), inactive = make()
+  const agents = new Map([[current.session.id, current], [other.session.id, other]])
+  let tool
+  const host = {
+    agents, tools: { register: definition => { tool = definition } },
+    llm: {
+      resolveModelInfo: () => ({ reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }),
+      resolveCallConfig() {},
+    },
+    sessionController: {
+      modelCatalog: () => ({ default: original, groups: [] }),
+      resolveAgent(id) {
+        if (id !== inactive.session.id) return { error: new Error('unknown session') }
+        agents.set(id, inactive)
+        return { agent: inactive }
+      },
+      selectModel: () => assert.fail('called the default-changing endpoint'),
+    },
+  }
+  registerSessionModel(host)
+  const invoke = args => tool.execute(args, { agent: current, signal: signal() })
+  assert.deepEqual((await invoke({ op: 'get' })).selected, original)
+  const selection = { provider: 'test', model: 'another', reasoningEffort: 'low' }
+  assert.deepEqual((await invoke({ op: 'set', ...selection })).selected, selection)
+  assert.deepEqual(current.model.current(), selection)
+  assert.deepEqual(other.model.current(), original)
+  const change = { op: 'set', sessionId: other.session.id, reasoningEffort: 'low' }
+  assert.equal((await invoke({ ...change, reasoningEffort: 'invalid' })).status, 'error')
+  assert.equal(other.model.current(), original)
+  assert.deepEqual((await invoke(change)).selected, { ...original, reasoningEffort: 'low' })
+  assert.deepEqual((await invoke({ ...change, sessionId: inactive.session.id })).selected, other.model.current())
+  assert.equal((await invoke({ ...change, sessionId: make().session.id })).status, 'session_unavailable')
+  assert.equal((await invoke({ op: 'set', model: 'unqualified' })).status, 'invalid_request')
+  assert.deepEqual((await invoke({ op: 'models' })).default, original)
+})
 
 test('rejects unknown fields, input types, operations and slash commands', () => {
   const sessionId = 'session-' + randomUUID()
@@ -208,7 +367,18 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   const agents = new Map()
   const spaces = new Map()
   spaces.list = () => [...spaces.values()]
+  const defaultModel = Object.freeze({ provider: 'test', model: 'flash', reasoningEffort: 'high' })
+  const requests = []
   const ctx = {
+    agentDefaultModel: { currentSelection: () => defaultModel, saveSelection: () => assert.fail('changed the global default') },
+    llm: {
+      resolveModelInfo(provider, model) {
+        assert.equal(provider, 'test')
+        assert.ok(['flash', 'other'].includes(model))
+        return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }
+      },
+      resolveCallConfig: () => ({}),
+    },
     agents, workspaceController: { create: ({ path }) => {
       if (!spaces.has(path)) spaces.set(path, { id: path, workspaceId: path, sessionIds: [], path })
       return { workspace: spaces.get(path) }
@@ -221,11 +391,17 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
         const workspace = spaces.get(workspaceId)
         const sessionId = 'session-' + randomUUID()
         workspace.sessionIds.push(sessionId)
-        agents.set(sessionId, { session: { id: sessionId, path: workspaceId, events: [], snapshotEvents() { return this.events } } })
+        let selected = defaultModel
+        agents.set(sessionId, {
+          session: { id: sessionId, path: workspaceId, events: [], snapshotEvents() { return this.events } },
+          model: { current: () => selected, select: value => { selected = value } },
+        })
         return { sessionId }
       },
       state: () => ({ pendingInput: [], queue: [], running: false }),
+      modelCatalog: () => ({ default: defaultModel, groups: [], failures: ['private'] }),
       prompt({ sessionId, requestId, content }) {
+        requests.push(agents.get(sessionId).model.current())
         const events = agents.get(sessionId).session.events
         const turn = events.length / 4 + 1
         events.push({ type: 'turn/start', data: { turn } },
@@ -254,7 +430,15 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   for (const folder of ['../bad', 'C:/tmp', 'CON', '.git', 'a/b', '']) {
     assert.equal((await invoke(parent, { op: 'create', folder })).status, 'error')
   }
-  const first = await invoke(parent, { op: 'run', text: 'one', folder: 'case1' })
+  assert.deepEqual(await invoke(parent, { op: 'models' }), { default: defaultModel, groups: [] })
+  const selection = { provider: 'test', model: 'other', reasoningEffort: 'low' }
+  const badModel = await invoke(parent, { op: 'run', text: 'x', folder: 'bad-model', ...selection, reasoningEffort: 'max' })
+  assert.match(badModel.error, /low, high/)
+  assert.equal(agents.size, 3)
+  assert.deepEqual(await readdir(blind.directory), [])
+  const first = await invoke(parent, { op: 'run', text: 'one', folder: 'case1', ...selection })
+  assert.deepEqual(first.selected, selection)
+  assert.deepEqual(requests.at(-1), selection)
   assert.equal(first.workspace, join(blind.directory, 'case1'))
   assert.deepEqual(await readdir(first.workspace), [])
   assert.equal((await invoke(parent, { op: 'create', folder: 'case1' })).status, 'error')
@@ -266,11 +450,18 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
     const args = op === 'send' ? { op, sessionId, text: 'x' } : { op, sessionId }
     assert.match((await invoke(other, args)).error, /not your child/)
   }
+  const change = { op: 'set_effort', sessionId, reasoningEffort: 'high' }
+  assert.match((await invoke(other, change)).error, /not your child/)
+  await assert.rejects(dispatch(parseRequest(bytes(change)), signal()), /parent tool required/)
+  assert.deepEqual((await invoke(parent, change)).selected, { ...selection, reasoningEffort: 'high' })
+  assert.equal(parent.model.current(), defaultModel)
+  assert.equal(ordinary.model.current(), defaultModel)
   for (let turn = 2; turn <= 8; turn++) {
     const text = 'reply-' + turn
     const { trace, ...reply } = await invoke(parent, { op: 'send', sessionId, text })
     assert.equal(trace.turn, turn)
     assert.deepEqual(reply, { turn, sessionId, status: 'completed', reply: text })
+    assert.deepEqual(requests.at(-1), { ...selection, reasoningEffort: 'high' })
   }
   assert.match((await invoke(parent, { op: 'send', sessionId, text: 'x' })).error, /send limit/)
   await Promise.all(Array.from({ length: 6 }, () => invoke(parent, { op: 'create' })))
@@ -294,6 +485,11 @@ test('native tool binds parent identity, checks quotas and rejects lateral or re
   await assert.rejects(restored.execute(request, { agent: agents.get(child.sessionId), signal: signal() }), /not authorized/)
   const another = await make('create')
   assert.equal((await current.execute({ op: 'children' }, { agent: another, signal: signal() })).children.length, 0)
+  let command
+  registerEffortCommand({ ...ctx, commands: { register: definition => { command = definition } } })
+  assert.equal((await command.handler({ agent: another, rawInput: 'low', signal: signal() })).kind, 'success')
+  assert.deepEqual(another.model.current(), { ...defaultModel, reasoningEffort: 'low' })
+  assert.equal(ordinary.model.current(), defaultModel)
   const stopped = new AbortController()
   stopped.abort()
   await assert.rejects(tool.execute({ op: 'create' }, { agent: other, signal: stopped.signal }), /abort/i)

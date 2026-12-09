@@ -35,8 +35,6 @@ if ($CheckOnly) { return }
 if (!(Test-Path -LiteralPath (Join-Path $profileDir 'package.json'))) { throw 'Initialize DSH Desktop first.' }
 if ($installed -eq $target -and !$Reinstall) { Write-Output 'Already installed.'; return }
 if ($installed -and ([semver]$installed -gt [semver]$target) -and !$AllowDowngrade) { throw 'Use -AllowDowngrade for an explicit rollback.' }
-$desktop = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
-if ($desktop -and !$env:DSH_HOME) { throw 'Fully quit Desktop before installing.' }
 $linked = Get-Item -LiteralPath (Split-Path $manifest) -ErrorAction SilentlyContinue
 $sourceSpec = (Get-Content -Raw -LiteralPath (Join-Path $profileDir 'package.json') | ConvertFrom-Json).dependencies.$package
 if ($sourceSpec -like 'link:*') {
@@ -54,9 +52,11 @@ if ($sourceSpec -like 'link:*') {
     if ($LASTEXITCODE -or $next.version -cne $target -or $next.name -cne $package -or $next.engines.dsh -cne $version) { throw 'Invalid target.' }
     git -C $source merge --ff-only FETCH_HEAD
     if ($LASTEXITCODE -or (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $target) { throw 'Linked update incomplete.' }
-    Write-Output "Updated linked checkout to $Tag. Restart Desktop."
+    Write-Output "Updated linked checkout to $Tag. Run scripts/reload-local.ps1 if Desktop is open."
     return
 }
+$desktop = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
+if ($desktop -and !$env:DSH_HOME) { throw 'Fully quit Desktop before installing a release archive.' }
 # Keep the exact tarball. pnpm may reference it again when resolving this profile.
 $cache = Join-Path $homeDir "bridge-releases/$Tag"
 $null = New-Item -ItemType Directory -Path $cache -Force

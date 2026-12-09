@@ -1,10 +1,25 @@
 # 新 Agent 入口
 
-先确认你所在的角色。外层控制器运行在可信终端。父对话只调用 DSH 的原生工具 `bridge_child`。子对话负责执行任务并给出最终答复。默认每个子对话独占一个新建目录，显式复用时保留已有文件。目录隔离可以减少历史文件干扰，宿主仍可能允许读取其他路径。每次委派会消耗模型额度。
+外层控制器运行在可信终端。父对话用 `bridge_child` 委派任务，普通桌面对话用下文的按 ID 工具操作已有会话。子对话负责执行任务并给出最终答复。默认每个子对话独占一个新建目录，显式复用时保留已有文件。目录隔离可以减少历史文件干扰，宿主仍可能允许读取其他路径。每次委派会消耗模型额度。
 
 ## 桌面自然语言入口
 
 若工作区已由操作者开启 allowWorkspaceParents，直接在普通对话中描述任务，无需另建父对话。优先使用 bridge_child 或加载 [bridge-delegate](SKILL.md)。在指定的已有工作区开新对话时直接用 run 并设置 existing 为 true，不能把它当作新目录创建。同步 run / send 成功时已经包含 trace 首页和 reply。需要历史子对话时先用 children，不能猜测 ID。工具缺失或拒绝时停止，报告缺失的工作区授权或配置，不要检查源码、读写队列或申请越权。
+
+## 按 ID 操作已有对话
+
+普通 DSH 对话可以通过原生工具操作同一宿主的已有会话。以下各项中的 `SESSION_ID` 使用实际会话 ID。
+
+| 工具 | 参数示例 | 行为 |
+| --- | --- | --- |
+| `bridge_session` | `{"op":"send","sessionId":"SESSION_ID","text":"任务"}` | 将消息排入目标会话，返回受理状态和请求 ID |
+| `bridge_session` | `{"op":"continue","sessionId":"SESSION_ID","text":"补充消息"}` | 在目标会话的原有上下文中续聊 |
+| `bridge_session` | `{"op":"continue","sessionId":"SESSION_ID"}` | 继续宿主判定可恢复的失败生成 |
+| `bridge_session` | `{"op":"status","sessionId":"SESSION_ID"}` | 查看运行、排队和待输入状态 |
+| `bridge_session` | `{"op":"cancel","sessionId":"SESSION_ID"}` | 请求停止当前轮，保留排队消息 |
+| `bridge_read_session` | `{"sessionId":"SESSION_ID"}` | 直接读取最新一轮的用户和助手文本、轨迹与耗时 |
+
+历史读取可传 `turn`，或用发送回执中的 `requestId` 精确定位对应轮次。请求尚未进入该轮时返回 `request_unavailable`。用 `previousTurn` 定位前一轮，或用 `trace.nextOffset` 配合原 `turn` 或 `requestId` 继续读工具轨迹。受理不代表任务完成。投递不确定时先查原请求，避免重发。
 
 ## 外层控制器
 
@@ -57,6 +72,14 @@ Invoke-BridgeCommand result $parent
 | 读取最近结果 | `{"op":"result","sessionId":"CHILD_ID"}` | status，成功有 turn 和 reply |
 | 请求停止当前轮次 | `{"op":"cancel","sessionId":"CHILD_ID"}` | 宿主受理状态，之后复查 |
 
+## 会话级模型设置
+
+- 普通 DSH 对话直接用 `bridge_model`。`{"op":"models"}` 返回默认配置和模型目录，`reasoning.efforts` 列出每个模型支持的档位 ID。
+- `{"op":"get"}` 查看本对话选择。`{"op":"set","provider":"提供方ID","model":"模型ID","reasoningEffort":"档位ID"}` 修改本对话。只改强度可省略 provider 和 model。调整其他已有会话时，在 get/set 加 sessionId。切换模型但不指定强度时采用该模型的默认档。
+- 在 run/create 中成对传 `provider`、`model`，可加 `reasoningEffort`。仅传 `reasoningEffort` 时使用 DSH 默认模型。明确指定模型但省略强度时由该模型适配器选择默认档位。
+- 父对话也可继续用 `bridge_child` 的 set_effort 调整自己拥有的空闲子会话。结果中的 `selected` 表示保存到该会话的配置。
+- 调整普通已有对话时，打开目标对话并输入 `/bridge-effort <档位 ID>`。选择从下一次模型请求生效。
+
 ## 盲测与复核
 
 - run 或 create 可指定 folder，只传新目录名，1 至 64 位英文字母、数字、下划线或短横线，首位是字母或数字。省略时自动生成唯一名称。默认拒绝已有目录，任何模式都拒绝设备名和路径，失败现场保留。
@@ -64,7 +87,7 @@ Invoke-BridgeCommand result $parent
 - trace 默认最近一轮，可在运行中读取。每页最多 40 个调用，nextOffset 非空时固定 turn 并以该偏移继续。总计覆盖全轮，按工具汇总最多显示耗时最长的 40 种。elapsed_ms 统计至最后可见事件，pending 表示尚无返回。并行和嵌套耗时不能直接相加。轨迹只返回工具名称、时间、状态和可用退出码，不提供参数、正文或内部思考。
 - 读取结果的标准流程为 run → trace → result。工具返回成功后仍需独立验收。CLI 可用 `node native_client.mjs trace ID` 查看最近一轮首页。
 
-未指定 background 或显式设为 false 时，run 和 send 最多轮询约 45 秒，宿主工具超时 60 秒。等待结束或父对话取消不保证子任务终止。不要让多个控制器同时续写同一会话。每个父对话最多建 4 个直接子对话，累计尝试派发 8 次。子对话不能继续委派。文本请求含封装不超过 32 KiB，禁止斜杠命令。仅允许操作自己创建的子对话。
+未指定 background 或显式设为 false 时，run 和 send 最多轮询约 45 秒，宿主工具超时 60 秒。等待结束或父对话取消不保证子任务终止。不要让多个控制器同时续写同一会话。每个父对话最多建 4 个直接子对话，累计尝试派发 8 次。子对话不能继续委派。文本请求含封装不超过 32 KiB，禁止斜杠命令。`bridge_child` 按父子绑定操作子对话。
 
 ## 如何判定结果
 

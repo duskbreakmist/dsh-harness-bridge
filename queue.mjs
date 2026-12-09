@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdtemp, open, opendir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { checkDirectory, openDirectory, Refusal } from './paths.mjs'
+import { validModelId } from './model_selection.mjs'
 
 export const maxInputBytes = 32 * 1024
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -10,7 +11,9 @@ const sessionId = new RegExp('^session-' + uuid + '$')
 const operations = {
   create: ['op'],
   children: ['op'],
+  models: ['op'],
   create_parent: ['op'],
+  set_effort: ['op', 'sessionId', 'reasoningEffort'],
   trace: ['op', 'sessionId'],
   result: ['op', 'sessionId'],
   status: ['op', 'sessionId'],
@@ -45,12 +48,19 @@ export function parseRequest(input) {
   if (request?.op === 'send' && Object.hasOwn(request, 'background') && typeof request.background !== 'boolean') {
     throw new Refusal('background must be boolean')
   }
-  const optional = request?.op === 'send' ? ['background'] : request?.op === 'trace' ? ['turn', 'offset'] : request?.op === 'create' ? ['folder', 'existing'] : []
+  const optional = request?.op === 'send' ? ['background'] : request?.op === 'trace' ? ['turn', 'offset'] :
+    request?.op === 'create' ? ['folder', 'existing', 'provider', 'model', 'reasoningEffort'] : []
   if (!expected || Object.keys(request).some(key => !expected.includes(key) && !optional.includes(key)) || !expected.every(key => Object.hasOwn(request, key))) {
     throw new Refusal('unsupported operation or fields')
   }
   if (expected.includes('sessionId') && (typeof request.sessionId !== 'string' || !sessionId.test(request.sessionId))) {
     throw new Refusal('invalid session ID')
+  }
+  for (const key of ['provider', 'model', 'reasoningEffort']) {
+    if (Object.hasOwn(request, key) && !validModelId(request[key])) throw new Refusal('invalid ' + key)
+  }
+  if (Object.hasOwn(request, 'provider') !== Object.hasOwn(request, 'model')) {
+    throw new Refusal('provider and model must be supplied together')
   }
   if (request.op === 'send' && (typeof request.text !== 'string' || !request.text.trim())) {
     throw new Refusal('nonempty text required')

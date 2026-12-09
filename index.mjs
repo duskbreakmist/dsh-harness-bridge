@@ -5,6 +5,9 @@ import { bindingStore } from './bindings.mjs'
 import { registerSkill } from './skill.mjs'
 import { traceTurn } from './trace.mjs'
 import { registerUpdates } from './updates.mjs'
+import { registerSessionRead } from './session_read.mjs'
+import { registerSessionControl } from './session_control.mjs'
+import { readModelCatalog, registerEffortCommand, registerSessionModel, setEffort, validateSelection } from './model_selection.mjs'
 import { randomUUID } from 'node:crypto'
 import { childTool, readResult } from './child.mjs'
 import { startQueue, validFolder } from './queue.mjs'
@@ -13,7 +16,7 @@ import { checkDirectory, openDirectory, openQueue, Refusal } from './paths.mjs'
 const sessionIdPattern = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const serviceNames = [
   'tools', 'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
-  'workspaceController', 'workspaceRegistry',
+  'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm',
 ]
 
 function acceptedPreset(permissions) {
@@ -143,16 +146,28 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
           sessionId, workspace: sessionIds.get(sessionId).directory.directory, wakePending: watches.has(sessionId),
         })) }
       }
+      if (request.op === 'models') return await readModelCatalog(ctx)
       if (request.op === 'create') {
         if (parent.created >= 4) throw new Refusal('child limit reached')
       } else if (!parent.children.has(request.sessionId)) throw new Refusal('not your child')
       if (request.op === 'send' && parent.sent >= 8) throw new Refusal('send limit reached')
     }
     if (!parent && (request.background !== undefined || request.op === 'dismiss')) throw new Refusal('parent tool required')
+    if (!parent && (request.op === 'models' || request.op === 'set_effort' ||
+      request.model !== undefined || request.reasoningEffort !== undefined)) throw new Refusal('parent tool required')
     if (!parent && (request.op === 'children' || request.folder !== undefined || request.existing !== undefined)) throw new Refusal('folder requires parent tool')
     if (request.op === 'create' || request.op === 'create_parent') {
       if ([...sessionIds.keys()].filter(id => agents.get(id)).length >= 64) throw new Refusal('session limit reached')
       if (!acceptedPreset(permissionPresets)) throw new Refusal('workspace-write preset requires approval policy ask')
+      let selected
+      if (request.model !== undefined || request.reasoningEffort !== undefined) {
+        const route = request.model === undefined ? ctx.agentDefaultModel.currentSelection() : request
+        selected = await validateSelection(ctx, {
+          provider: route.provider, model: route.model,
+          ...(request.reasoningEffort !== undefined && { reasoningEffort: request.reasoningEffort }),
+        })
+        signal.throwIfAborted()
+      }
       let directory = experiment
       if (parent) {
         if (!blindRoot) throw new Refusal('blind root unavailable')
@@ -186,6 +201,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
         const session = await checkSession(sessionId)
         permissionPresets.set(session, 'workspace-write')
         if (permissionPresets.current(session) !== 'workspace-write') throw new Refusal('could not apply session permissions')
+        if (selected) agents.get(sessionId).model.select(selected)
       } catch (error) {
         sessionIds.delete(sessionId)
         throw error
@@ -198,7 +214,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
         grant(sessionId)
       }
       await save()
-      return parent ? { sessionId, workspace: directory.directory } : { sessionId }
+      return parent ? { sessionId, workspace: directory.directory, ...(selected && { selected }) } : { sessionId }
     }
 
     const live = await checkSession(request.sessionId)
@@ -232,6 +248,9 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
       throw new Refusal('session no longer uses workspace-write with policy ask')
     }
     signal.throwIfAborted()
+    if (request.op === 'set_effort') {
+      return { selected: await setEffort(ctx, agents.get(request.sessionId), request.reasoningEffort, signal) }
+    }
     if (request.op !== 'send') throw new Refusal('unknown operation')
     if (watches.has(request.sessionId)) throw new Refusal('notification pending; use dismiss before continuing')
     const parentTurn = request.background && caller.snapshotEvents().findLast(e => e.type === 'turn/start')?.data.turn
@@ -277,6 +296,10 @@ export async function prepareRoot(experiment, configured) {
 export default function apply(ctx, config = {}) {
   ctx.inject(['skills'], host => registerSkill(host))
   ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
+  ctx.inject(['tools', 'agents', 'sessionQuery'], host => registerSessionRead(host))
+  ctx.inject(['tools', 'agents', 'sessionController'], host => registerSessionControl(host))
+  ctx.inject(['commands', 'agents', 'llm'], host => registerEffortCommand(host))
+  ctx.inject(['tools', 'agents', 'llm', 'sessionController'], host => registerSessionModel(host))
   const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
   if (!configured) return
   ctx.inject(serviceNames, (host) => {
@@ -296,8 +319,14 @@ export default function apply(ctx, config = {}) {
             when: ({ agent }) => execute.isParent(agent?.session),
           })
           startQueue(queue, execute, stop.signal)
-          const { writeFile } = await import('node:fs/promises')
-          await writeFile(queue.directory + '/ready-' + process.pid + '.txt', 'ready', { flag: 'wx' })
+          const { rename, writeFile } = await import('node:fs/promises')
+          const ready = join(queue.directory, 'ready-' + process.pid + '.txt')
+          const temp = ready + '.' + randomUUID() + '.tmp'
+          await checkDirectory(queue)
+          await writeFile(temp, 'ready', { flag: 'wx' })
+          await checkDirectory(queue)
+          stop.signal.throwIfAborted()
+          await rename(temp, ready)
         }
       }
       void start().catch(() => host.logger.warn('harness-dsh-native: local queue unavailable'))

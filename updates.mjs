@@ -70,7 +70,7 @@ export function registerUpdates(host, lookup = latest, install = upgrade) {
         const approve = '立即更新'
         const answer = await host.userQuestions.ask({ agent, signal, questions: [{
           id: 'bridge-update', question: 'Harness Bridge v' + installed.version + ' → v' + target + '，是否更新？',
-          detail: '从 github.com/' + repo + ' 快进本地 main。请先结束任务，更新后手动重启 DSH。',
+          detail: '从 github.com/' + repo + ' 快进本地 main。请先结束任务，更新后运行 scripts/reload-local.ps1 触发 DSH 热更新。',
           options: [{ label: '暂不更新' }, { label: approve }],
           intent: { kind: 'approval', approve, reject: '暂不更新' },
         }] })
@@ -81,7 +81,7 @@ export function registerUpdates(host, lookup = latest, install = upgrade) {
         signal.throwIfAborted()
         checking = false
         await install(target, signal)
-        return { kind: 'success', text: '已更新到 v' + target + '。请完全退出并重启 DSH 后验证版本。' }
+        return { kind: 'success', text: '源码已更新到 v' + target + '。请运行 scripts/reload-local.ps1 后验证加载版本。' }
       } catch {
         return { kind: 'error', text: checking ? '检查未完成，请确认 gh、GitHub 网络和桌面确认服务。' :
           '未确认升级成功。请检查 Git、网络、版本兼容性和链接仓库 main 工作区状态。安装包用户请使用离线更新流程。' }

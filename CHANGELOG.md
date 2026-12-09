@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.5.0
+## 0.6.0
+
+- Control ordinary DSH conversations by session ID and read history directly. Includes queued sends, continuation, current-turn cancellation, text and tool timings.
+- Select a model and reasoning effort before a child session's first prompt. Change an existing session's effort without saving a new deployment default.
+- Allow ordinary sessions to inspect or change their own model selection, or target an existing session by ID.
+- Reload linked desktop development code through DSH profile HMR.
+
+## 0.5.0 (local preview)
 
 - Add event-driven background run/send, persisted at-most-once parent notifications and dismiss.
 - Includes the 0.4.0 local preview changes. The desktop wake-up flow still needs live validation.

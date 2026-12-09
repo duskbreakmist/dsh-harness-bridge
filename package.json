@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Local Harness experiment queue for the DSH Desktop Host",
   "license": "UNLICENSED",
   "repository": {
@@ -25,6 +25,9 @@
     "skill.mjs",
     "SKILL.md",
     "trace.mjs",
+    "session_read.mjs",
+    "session_control.mjs",
+    "model_selection.mjs",
     "updates.mjs",
     "AGENT.md",
     "native_client.mjs",
