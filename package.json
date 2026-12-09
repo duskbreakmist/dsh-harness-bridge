@@ -1,0 +1,34 @@
+{
+  "name": "harness-dsh-native",
+  "version": "0.1.0",
+  "description": "Local Harness experiment queue for the DSH Desktop Host",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/duskbreakmist/dsh-harness-bridge.git"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "bin": {
+    "dsh-harness": "./native_client.mjs"
+  },
+  "engines": {
+    "node": "^24.0.0",
+    "dsh": "0.2.2-rc.5"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "index.mjs",
+    "native_client.mjs",
+    "paths.mjs",
+    "queue.mjs"
+  ],
+  "scripts": {
+    "test": "node --test test.mjs test_native_client.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

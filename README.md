@@ -1,0 +1,108 @@
+# DSH Harness Bridge
+
+从本机脚本创建 DeepSeek Harness 桌面对话，发送任务，查看执行状态，或取消当前轮次。对话由 Desktop Host 创建，可以在桌面侧栏打开并查看实时回复。插件不会抢占焦点。
+
+这是独立社区插件。首版适配 DSH Desktop **0.2.2-rc.5** 和 Node.js 24。无运行时 npm 依赖，不监听网络端口。仅在可信的单用户电脑使用。
+
+## 本地目录安装
+
+在桌面应用的「插件 → 添加插件」中输入仓库根目录的绝对路径，确认安装后启用。目录链接安装请保留仓库位置。先完整退出 Desktop，使用 git pull --ff-only 更新本地代码，检查变更后重新启动。若包声明或依赖变化，请重新登记该目录。目录链接不会自动跟随远端发布。
+
+## 本地安装脚本
+
+在 Windows 使用 PowerShell 7.2+、桌面版 DSH 自带的 dsh.cmd 和 Node 24。关闭 Desktop 后可双击 install-local.cmd，或在项目根目录执行以下命令。无需 GitHub 账号。脚本将源码打包，经桌面 CLI 安装固定版本。若从链接安装切换到固定包，请使用一个新的版本或明确重装。只选一种安装方式。
+
+```powershell
+./scripts/install-local.ps1 -CheckOnly
+./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
+# 已配置工作区时省略 -Workspace
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.1.0.tgz -Offline
+```
+
+-Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
+
+## GitHub Release 安装
+
+先运行一次 DSH Desktop 完成初始化，随后完全退出。使用桌面程序自带的 dsh 命令，参阅 [DSH Desktop 官方说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#bundled-command-runtime)。
+
+Windows 推荐使用 PowerShell 7.2+ 和已登录的 GitHub CLI。从源码目录执行下列命令。更新脚本先核对稳定版标签、包名、兼容版本及 SHA-256，再调用 DSH 的插件管理命令。
+
+```powershell
+git clone https://github.com/duskbreakmist/dsh-harness-bridge.git
+Set-Location dsh-harness-bridge
+./scripts/update.ps1 -CheckOnly
+./scripts/update.ps1
+```
+
+也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
+
+```powershell
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.1.0.tgz).Path
+```
+
+## 选择工作区
+
+创建一个专用工作区和一个同级队列目录。使用真实本地路径，避免网络共享、符号链接和目录联接。两个目录及父目录只允许可信用户访问。插件未配置时保持闲置。
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'DshBridge/experiment'
+$queue = "$root.dsh-harness-queue"
+New-Item -ItemType Directory -Force -Path $root,$queue
+$env:DSH_HARNESS_EXPERIMENT_ROOT = $root
+```
+
+从这个终端启动桌面应用，让 Host 继承环境变量。也可以把以下条目合并到桌面 profile 的 `cordis.patch.yml` 顶层数组中，替换示例路径。配置值优先于环境变量。使用已有 bundle 时只覆盖同一 id，避免重复 insert。每次更改配置后完全退出并重新启动 Desktop。客户端所在终端仍需设置相同的环境变量。
+
+```yaml
+- id: harness-dsh-native
+  config:
+    experimentRoot: 'D:/Private/DshBridge/experiment'
+```
+
+## 从脚本操作桌面会话
+
+在克隆的仓库根目录执行。对话通常在第一条消息后出现在工作区中。首条测试会使用 Desktop 配置的模型并产生相应费用。
+
+```powershell
+$r = node ./native_client.mjs create | ConvertFrom-Json
+if (!$r.ok -or !$r.value.sessionId) { throw '会话创建未确认' }
+$id = $r.value.sessionId
+'仅回复 OK' | node ./native_client.mjs send $id -
+node ./native_client.mjs status $id
+# 当前轮次结束后，用 UTF-8 文件续聊
+node ./native_client.mjs send $id ./task.txt
+# 如需取消当前轮次
+node ./native_client.mjs cancel $id
+```
+
+客户端也提供 `dsh-harness` 可执行入口。每个命令返回一行 JSON。成功包含 `ok`、`value` 和请求 `id`，失败返回非零退出码。send 接受普通文本，包含封装字段的 JSON 上限 32 KiB。accepted 表示已受理，结果在 UI 查看。status 的 active 指会话驻留，running 指任务运行。取消当前轮次不会回滚文件或保证外部作业终止。没有无损暂停，也不会接管旧聊天。
+
+## 更新与回退
+
+使用语义化版本和同名 Git 标签。稳定包采用固定的 `vX.Y.Z` 标签和 SHA256SUMS。检查更新可保持桌面运行，安装或回退前须完全退出。脚本不会定时更新，也不依赖桌面市场的版本检查。
+
+```powershell
+./scripts/update.ps1 -CheckOnly
+./scripts/update.ps1
+./scripts/update.ps1 -Tag v0.1.0 -Reinstall
+./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
+```
+
+卸载时先撤销自己的配置覆盖，再退出 Desktop 并执行 `dsh plugin --profile desktop remove harness-dsh-native`。请自行检查保留的工作区、队列和缓存。
+
+## 安全与隐私
+
+- 每次加载只管理当前实例自己创建的会话，最多 64 个。重启后旧聊天仍可在桌面查看。Host 要求工作区写入权限和按需审批。插件不读取登录凭据。
+- 有队列写权限的进程可以提交提示词、消耗模型额度，模型也可能调用工具。队列路径不是密码。文件权限依赖操作系统，Windows 应检查 NTFS ACL。不要将工作区或队列置于公共目录、云同步目录或被测仓库内。
+- 请求以明文短暂落盘，正常处理后清除已认领的原始输入。异常退出、未认领或文件被替换时可能有残留。认领标记、响应及 DSH 自己的对话历史会保留。不要提交密钥。桌面会按当前模型设置将提示发给服务提供方。
+- 超时可能意味着请求仍会执行。先检查同一请求 ID 的响应文件和 UI，避免重复提交。详情见 [安全说明](SECURITY.md)。
+
+## 开发及验证
+
+```sh
+npm test
+npm pack --ignore-scripts
+node scripts/check-package.mjs harness-dsh-native-0.1.0.tgz
+```
+
+测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

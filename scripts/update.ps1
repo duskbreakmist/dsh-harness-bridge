@@ -1,0 +1,56 @@
+#requires -Version 7.2
+[CmdletBinding()]
+param(
+    [ValidatePattern('^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')]
+    [string] $Tag,
+    [switch] $CheckOnly,
+    [switch] $Reinstall,
+    [switch] $AllowDowngrade
+)
+$ErrorActionPreference = 'Stop'
+$repo = 'duskbreakmist/dsh-harness-bridge'
+$package = 'harness-dsh-native'
+$homeDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
+$profileDir = Join-Path $homeDir 'profiles/desktop'
+$manifest = Join-Path $profileDir "node_modules/$package/package.json"
+$cli = (Get-Command dsh.cmd -ErrorAction Stop).Source
+$version = (& $cli --version | Out-String).Trim()
+if ($LASTEXITCODE) { throw 'Unable to determine the Desktop CLI version.' }
+$installed = if (Test-Path -LiteralPath $manifest) {
+    (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).version
+}
+$lookup = @('release','view','--repo',$repo,'--json','tagName,assets,isDraft,isPrerelease')
+if ($Tag) { $lookup += $Tag }
+$release = & gh @lookup | ConvertFrom-Json
+if ($LASTEXITCODE -or !$release -or $release.isDraft -or $release.isPrerelease) { throw 'Stable GitHub Release unavailable.' }
+if ($release.tagName -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Invalid release tag.' }
+if ($Tag -and $Tag -cne $release.tagName) { throw 'Unexpected release tag.' }
+$Tag = $release.tagName
+$target = $Tag.Substring(1)
+$name = "$package-$target.tgz"
+$asset = @($release.assets | Where-Object { $_.name -ceq $name })
+if ($asset.Count -ne 1) { throw 'Missing or ambiguous release package.' }
+Write-Output "DSH $version | installed $installed | release $Tag"
+if ($CheckOnly) { return }
+if (!(Test-Path -LiteralPath (Join-Path $profileDir 'package.json'))) { throw 'Initialize DSH Desktop first.' }
+if ($installed -eq $target -and !$Reinstall) { Write-Output 'Already installed.'; return }
+if ($installed -and ([semver]$installed -gt [semver]$target) -and !$AllowDowngrade) { throw 'Use -AllowDowngrade for an explicit rollback.' }
+if (Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue) { throw 'Fully quit Desktop before installing.' }
+# Keep the exact tarball. pnpm may reference it again when resolving this profile.
+$cache = Join-Path $homeDir "bridge-releases/$Tag"
+$null = New-Item -ItemType Directory -Path $cache -Force
+$staging = Join-Path $cache ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $staging
+& gh release download $Tag --repo $repo --dir $staging --pattern $name --pattern SHA256SUMS
+if ($LASTEXITCODE) { throw 'Download failed. No changes made to the profile.' }
+$sum = (Get-Content -LiteralPath (Join-Path $staging 'SHA256SUMS') -Raw).Trim()
+if ($sum -cnotmatch ('^([0-9a-f]{64})  '+[regex]::Escape($name)+'$')) { throw 'Malformed checksum.' }
+$expected = $Matches[1]
+$download = Join-Path $staging $name
+if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch.' }
+if ($asset[0].digest -and $asset[0].digest -ne "sha256:$expected") { throw 'GitHub digest mismatch.' }
+$pkg = tar -xOf $download package/package.json | ConvertFrom-Json
+if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -cne $target -or $pkg.engines.dsh -cne $version) {
+    throw 'Package identity or exact DSH version mismatch.'
+}
+& (Join-Path $PSScriptRoot 'install-local.ps1') -Archive $download -Sha256 $expected -AllowDowngrade:$AllowDowngrade
