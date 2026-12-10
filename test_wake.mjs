@@ -10,7 +10,7 @@ import { bindingStore } from './bindings.mjs'
 import { openDirectory } from './paths.mjs'
 import { childTool } from './child.mjs'
 
-async function fixture(t) {
+async function fixture(t, ordinary = false) {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'bridge-wake-'))
   const path = join(base, 'experiment')
   await mkdir(path)
@@ -19,18 +19,22 @@ async function fixture(t) {
   const queue = await openDirectory(path + '.dsh-harness-queue')
   const blind = await prepareRoot(root)
   const agents = new Map(), spaces = new Map(), sent = []
-  let event, stop, parent, tool
+  spaces.list = () => [...spaces.values()]
+  let event, stop, parent, tool, controller
   t.after(async () => { stop.abort(); await rm(base, { recursive: true, force: true }) })
   const ctx = {
     agents, workspaceRegistry: spaces, logger: { warn() {} },
     on(name, handler) { assert.equal(name, 'session/event'); event = handler; return () => { event = null } },
     workspaceController: { create({ path }) {
-      if (!spaces.has(path)) spaces.set(path, { path, workspaceId: path, sessionIds: [] })
+      if (!spaces.has(path)) spaces.set(path, { id: path, path, workspaceId: path, sessionIds: [] })
       return { workspace: spaces.get(path) }
     } },
     permissionPresets: { current: () => 'workspace-write', set() {},
       resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }) },
     workingDirectory: { get: session => session.path },
+    sessionQuery: { observeSession(id) {
+      return { events: agents.get(id).session.log, [Symbol.dispose]() {} }
+    } },
     sessionController: {
       create({ workspaceId }) {
         const id = 'session-' + randomUUID()
@@ -56,12 +60,12 @@ async function fixture(t) {
   async function load() {
     stop?.abort()
     stop = new AbortController()
-    const controller = createController(ctx, root, blind, {
-      lifetime: stop.signal, store: await bindingStore(queue, root, blind),
+    controller = createController(ctx, root, blind, {
+      lifetime: stop.signal, store: await bindingStore(queue, root, blind, spaces),
     })
     tool = childTool(controller, stop.signal)
     if (!parent) {
-      const { sessionId } = await controller({ op: 'create_parent' }, stop.signal)
+      const { sessionId } = await controller({ op: ordinary ? 'create' : 'create_parent' }, stop.signal)
       parent = agents.get(sessionId)
       parent.session.running = true
       parent.session.log.push({ type: 'turn/start', data: { turn: 1 } })
@@ -69,7 +73,10 @@ async function fixture(t) {
   }
   await load()
   const call = args => tool.execute(args, { agent: parent, signal: stop.signal })
-  const ack = await call({ op: 'run', text: 'task', background: true })
+  const notify = (args, caller = parent.session) => controller.ordinary(args, stop.signal, caller)
+  const ack = ordinary ? await notify({ op: 'send',
+    sessionId: (await controller({ op: 'create', folder: 'ordinary-target' }, stop.signal)).sessionId,
+    text: 'task', notifyOnCompletion: true }) : await call({ op: 'run', text: 'task', background: true })
   assert.equal(ack.status, 'dispatched')
   assert.equal(sent.length, 1)
   const child = agents.get(ack.sessionId).session
@@ -81,7 +88,7 @@ async function fixture(t) {
     event(s, end)
     event(s, end)
   }
-  return { parent: parent.session, child, call, sent, finish, load }
+  return { parent: parent.session, child, call, notify, ack, sent, finish, load }
 }
 
 test('background returns immediately, defers while parent runs, then wakes once without child text', async t => {
@@ -143,5 +150,40 @@ test('unrelated manual child turn supersedes a pending notification', async t =>
   finish(child)
   child.log.push({ type: 'turn/start', data: { turn: 2 } })
   await delay(230)
+  assert.equal(sent.length, 1)
+})
+
+
+test('ordinary background notification survives reload, follows the original request, and wakes once', async t => {
+  const { parent, child, notify, ack, sent, finish, load } = await fixture(t, true)
+  assert.equal(ack.wakePending, true)
+  assert.equal((await notify({ op: 'list_notifications' })).items[0].requestId, ack.requestId)
+  assert.deepEqual((await notify({ op: 'list_notifications' }, child)).items, [])
+  assert.equal((await notify({ op: 'dismiss_notification', requestId: ack.requestId }, child)).status,
+    'notification_unavailable')
+  finish(child)
+  child.log.push({ type: 'turn/start', data: { turn: 2 } })
+  await delay(220)
+  assert.equal(sent.length, 1)
+  finish(parent)
+  await load()
+  await delay(1400)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].sessionId, parent.id)
+  assert.ok(sent[1].content[0].text.includes(ack.requestId))
+  assert.ok(sent[1].content[0].text.includes('bridge_read_session'))
+  assert.ok(!sent[1].content[0].text.includes('private child text'))
+  assert.deepEqual((await notify({ op: 'list_notifications' })).items, [])
+  await load()
+  await delay(1250)
+  assert.equal(sent.length, 2)
+})
+
+test('ordinary notification can be dismissed by its originating conversation', async t => {
+  const { parent, child, notify, ack, sent, finish } = await fixture(t, true)
+  assert.equal((await notify({ op: 'dismiss_notification', requestId: ack.requestId })).dismissed, true)
+  finish(parent)
+  finish(child)
+  await delay(220)
   assert.equal(sent.length, 1)
 })

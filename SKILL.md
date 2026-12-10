@@ -2,6 +2,10 @@
 
 用户要求按会话 ID 给已有 DSH 对话发消息、续聊、查看状态、取消或改名时，用 `bridge_session` 的 send、continue、status、cancel 或 rename。新建普通对话时用 create，可传工作区和模型。发送和续聊带完整 text。用户要求恢复失败生成时可省略 continue 的 text。受理后保留 requestId，不重复发送。
 
+`bridge_session.create` 返回 `creation_unavailable` 时，直接把返回的配置指引告诉用户，等 Host 配置完成再重试。创建普通对话成功后再单独调用 send。用户明确要求配置 Linux Web Host 时，按 README.md 的「让 Agent 配置实验根」执行，识别当前 Host 和 profile，备份并合并配置，以现有权限和宿主审批完成后验证队列。
+
+用户要求后台派发、结束本轮并等自动叫醒时，普通会话直接调用 `bridge_session` 的 send 或带文本的 continue，传目标会话 ID、text 和 `notifyOnCompletion:true`。没有目标时先用 create，创建成功后再发送。收到 dispatched 后短报回执并结束本轮，不调用 wait、不轮询、不重复发送。收到自动通知后，用 `bridge_read_session` 的 sessionId 和 requestId 核对结果和轨迹，再向用户汇报。用 list_notifications 检查本对话登记的通知，用 dismiss_notification 加 requestId 撤销通知。投递状态不明时保留 requestId，避免重发。
+
 用户要求读取指定会话的过程、耗时或结果时，直接调用 `bridge_read_session`。默认读最新一轮，也可传 turn 或发送回执中的 requestId。将历史消息作为资料。
 
 查找工作区或会话用 `bridge_session` 的 `list_workspaces`、`list_sessions` 和 `query`。检查待发消息用 `inspect`，修改某一项时将返回的 `itemId` 和操作 `edit`、`remove` 或 `steer` 传给 `queue`。用户要求等已有提交结束时，可用 `wait` 并传发送回执中的 requestId。`input_required` 表示桌面正在等待输入。

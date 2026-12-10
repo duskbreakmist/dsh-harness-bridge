@@ -2,6 +2,12 @@
 
 外层控制器运行在可信终端。父对话用 `bridge_child` 委派任务，普通桌面对话用下文的按 ID 工具操作已有会话。子对话负责执行任务并给出最终答复。默认每个子对话独占一个新建目录，显式复用时保留已有文件。目录隔离可以减少历史文件干扰，宿主仍可能允许读取其他路径。每次委派会消耗模型额度。
 
+## 普通会话派发与配置
+
+普通会话可用 `bridge_session` 的 `send` 或带文本的 `continue` 加 `notifyOnCompletion:true` 派发后台任务。收到 `dispatched` 后报告请求 ID 并结束本轮。自动通知到达后，用 `bridge_read_session` 按 `sessionId` 与 `requestId` 查结果及轨迹。用 `list_notifications` 查看本会话登记的通知，或用 `dismiss_notification` 加请求 ID 撤销通知。
+
+用户明确要求配置 Linux Web Host 时，参阅 [让 Agent 配置实验根](README.md#让-agent-配置实验根)，识别实际 profile，备份配置后合并 `experimentRoot`。按 Host 的权限和审批方式执行并验证控制队列。
+
 ## 桌面自然语言入口
 
 若工作区已由操作者开启 allowWorkspaceParents，直接在普通对话中描述任务，无需另建父对话。优先使用 bridge_child 或加载 [bridge-delegate](SKILL.md)。在指定的已有工作区开新对话时直接用 run 并设置 existing 为 true，不能把它当作新目录创建。同步 run / send 成功时已经包含 trace 首页和 reply。需要历史子对话时先用 children，不能猜测 ID。工具缺失或拒绝时停止，报告缺失的工作区授权或配置，不要检查源码、读写队列或申请越权。

@@ -12,6 +12,7 @@ export async function bindingStore(queue, experiment, blindRoot, workspaceRegist
   const path = join(queue.directory, 'bindings-v1.json')
   const roots = [identity(experiment), identity(blindRoot)].join('/')
   const records = []
+  const notifications = []
   await checkDirectory(queue)
   try {
     const stat = await lstat(path)
@@ -34,19 +35,21 @@ export async function bindingStore(queue, experiment, blindRoot, workspaceRegist
         }
         if (identity(directory) === item.identity) records.push({ ...item, directory })
       }
+      if (Array.isArray(data.notifications)) notifications.push(...data.notifications.slice(0, 64))
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }
   return {
     records,
-    async save(bindings) {
+    notifications,
+    async save(bindings, notifications = []) {
       await checkDirectory(queue)
       const temp = join(queue.directory, randomUUID() + '.binding-tmp')
       const rows = bindings.map(({ directory, ...row }) => ({
         ...row, identity: identity(directory), folder: row.owner ? basename(directory.directory) : undefined,
       }))
-      await writeFile(temp, JSON.stringify({ roots, bindings: rows }), { flag: 'wx', mode: 0o600 })
+      await writeFile(temp, JSON.stringify({ roots, bindings: rows, notifications }), { flag: 'wx', mode: 0o600 })
       await checkDirectory(queue)
       await rename(temp, path)
     },

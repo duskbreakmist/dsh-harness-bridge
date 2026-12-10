@@ -8,6 +8,7 @@ const sessionIdPattern = /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const grouping = { archive: 'archiveSession', restore: 'unarchiveSession', pin: 'pinSession', unpin: 'unpinSession' }
 export const controlOperations = ['send', 'continue', 'cancel', 'status', 'rename', 'list_sessions',
   'list_workspaces', 'inspect', 'queue', 'fork', 'archive', 'pin']
+const notificationOperations = ['list_notifications', 'dismiss_notification']
 
 function page(items, { offset = 0, limit = 50 }) {
   return { items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null }
@@ -111,14 +112,15 @@ export async function controlSession(host, request, signal, requestId = randomUU
   }
 }
 
-export function registerSessionControl(host, getController = () => undefined) {
+export function registerSessionControl(host, getController = () => undefined,
+  creationHint = () => '配置 experimentRoot 后可从插件自动创建普通对话') {
   host.tools.register({
     name: 'bridge_session',
-    description: '操作 DSH 普通对话。list_workspaces/list_sessions 可带 query 搜索；create 可指定工作区、模型和强度；inspect 查看待发消息和 itemId；queue 执行 edit、remove 或 steer；send/continue 提交消息，wait 可按回执 requestId 等待，cancel 停止当前轮并保留队列；也支持改名、分叉、归档和置顶。',
+    description: '操作普通 DSH 对话，无需父子绑定。send/continue 可用 notifyOnCompletion:true 后台派发；收到 dispatched 后立即结束本轮，不要 wait 或轮询，任务结束会自动叫醒本对话。用 list_notifications 查看本对话的待发通知，dismiss_notification 按 requestId 撤销。create 新建会话；wait 同步等待；也支持搜索、检查、编辑队列、取消、改名、分叉、归档和置顶。',
     parameters: {
       type: 'object', required: ['op'], additionalProperties: false,
       properties: {
-        op: { type: 'string', enum: ['create', 'wait', ...controlOperations] },
+        op: { type: 'string', enum: ['create', 'wait', ...controlOperations, ...notificationOperations] },
         sessionId: { type: 'string', pattern: sessionIdPattern.source },
         text: { type: 'string' }, title: { type: 'string' },
         workspace: { type: 'string' }, workspaceId: { type: 'string' }, folder: { type: 'string' },
@@ -126,6 +128,7 @@ export function registerSessionControl(host, getController = () => undefined) {
         query: { type: 'string' }, limit: { type: 'integer' }, offset: { type: 'integer' },
         itemId: { type: 'string' }, action: { type: 'string', enum: ['edit', 'remove', 'steer'] },
         mode: { type: 'string', enum: ['queue', 'steer'] }, atSeq: { type: 'integer' },
+        notifyOnCompletion: { type: 'boolean' },
         archived: { type: 'boolean' }, pinned: { type: 'boolean' }, stopActivity: { type: 'boolean' },
         requestId: { type: 'string' }, timeoutMs: { type: 'integer', minimum: 1, maximum: maxWaitMs },
       },
@@ -138,7 +141,7 @@ export function registerSessionControl(host, getController = () => undefined) {
       signal.throwIfAborted()
       const callerId = agent?.session?.id
       if (!callerId || host.agents.get(callerId) !== agent) return { status: 'session_unavailable' }
-      if (!['create', 'wait', ...controlOperations].includes(args.op)) return { status: 'invalid_request' }
+      if (!['create', 'wait', ...controlOperations, ...notificationOperations].includes(args.op)) return { status: 'invalid_request' }
       try {
         if (args.op === 'wait') {
           const { sessionId, requestId, timeoutMs } = args
@@ -155,8 +158,11 @@ export function registerSessionControl(host, getController = () => undefined) {
         const request = parseRequest(Buffer.from(JSON.stringify(args)))
         if (request.background !== undefined) return { status: 'invalid_request' }
         const controller = getController()
-        if (controller) return await controller(request, signal)
-        if (request.op === 'create') return { status: 'creation_unavailable', error: '配置 experimentRoot 后可从插件自动创建普通对话' }
+        if (controller) return await controller(request, signal, agent.session)
+        if (request.notifyOnCompletion || notificationOperations.includes(request.op)) {
+          return { status: 'notification_unavailable', error: creationHint() }
+        }
+        if (request.op === 'create') return { status: 'creation_unavailable', error: creationHint() }
         return await controlSession(host, request, signal)
       } catch (error) {
         signal.throwIfAborted()

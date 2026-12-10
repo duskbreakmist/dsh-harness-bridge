@@ -1,22 +1,72 @@
 # DSH Harness Bridge
 
-**[新 Agent 从这里开始](AGENT.md)**，内含可复制的父对话提示词、命令、工具参数和异常处理。用 `create_parent` 显式开启委派，父对话可直接调用 `bridge_child` 创建子对话、续聊并读取最终答复，无需中转脚本。
+**[新 Agent 从这里开始](AGENT.md)**，内含可复制的提示词、工具参数和异常处理。普通会话可直接后台派发并自动叫醒。已有父子工作流仍可使用 `create_parent` 和 `bridge_child`。
 
 从脚本创建 DeepSeek Harness 对话，发送任务，查看执行状态或取消当前轮次。对话由 DSH Host 创建，可以在桌面或网页版侧栏打开并查看实时回复。
 
 这是独立社区插件。兼容 DSH **0.2.1-rc.2** 与 **0.2.2-rc.5**，需要 Node.js 24。插件无运行时 npm 依赖，不监听网络端口。仅在可信的单用户 DSH Host 上使用。
 
-## npm 安装
+## Linux 网页版安装与配置
 
-在 DSH 的「添加插件」输入 `harness-dsh-native@0.7.1`，或在运行 DSH Host 的机器上安装到对应 profile。命令行和 MCP 客户端可单独安装同一 npm 包。
+在运行 Web Host 的 Linux 机器上使用 Node.js 24 和兼容的 DSH CLI。安装到 `web` profile：
 
-```powershell
-dsh plugin --profile desktop add harness-dsh-native@0.7.1
-dsh plugin --profile web add harness-dsh-native@0.7.1
-npm install --global harness-dsh-native@0.7.1
+```sh
+dsh --version
+dsh plugin --profile web add harness-dsh-native@0.8.0
 ```
 
-网页版的实验目录和文件队列位于运行 DSH Host 的服务器。用该服务器上的路径设置 `DSH_HARNESS_EXPERIMENT_ROOT`，或在 Web profile 的 `cordis.patch.yml` 中覆盖 `experimentRoot`，然后重启对应 Web Host。外部 CLI/MCP 也要能访问同一个本地队列。
+也可从 [GitHub Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 `harness-dsh-native-0.8.0.tgz` 和 `SHA256SUMS`，在下载目录执行：
+
+```sh
+sha256sum -c SHA256SUMS
+dsh plugin --profile web add "$PWD/harness-dsh-native-0.8.0.tgz"
+```
+
+把本地安装包留在稳定路径。通过 DSH「插件 → 添加插件」安装时，输入同一个包名或经过校验的本机包路径，确认插件已启用。外部 CLI/MCP 可另行安装同一 npm 包：
+
+```sh
+npm install --global harness-dsh-native@0.8.0
+```
+
+在 Host 上创建实验根和同级控制队列。路径应是专用、可写且不含符号链接的绝对路径，目录及其父目录应由可信用户维护。
+
+```sh
+experiment_root="$HOME/dsh-bridge/experiment"
+(umask 077 && mkdir -p "$experiment_root" "${experiment_root}.dsh-harness-queue")
+```
+
+持久化配置时，打开 Web profile 的 `cordis.patch.yml`，默认位置是 `~/.dsh/profiles/web/cordis.patch.yml`。使用自定义 `DSH_HOME` 时，位置是 `$DSH_HOME/profiles/web/cordis.patch.yml`。在顶层数组中设置已安装插件的 `experimentRoot`。如果已有该条目，合并到它的 `config` 下。把示例路径替换为上面创建的实际绝对路径。
+
+```yaml
+- id: harness-dsh-native
+  config:
+    experimentRoot: '/home/alice/dsh-bridge/experiment'
+```
+
+只测试一次时，可以从终端运行 `DSH_HARNESS_EXPERIMENT_ROOT="$experiment_root" dsh web`。profile 的 `experimentRoot` 优先。持久配置完成后，按原启动方式重启 Web Host。缺配置或目录初始化失败时，Linux 启动终端和网页会显示原因。验证时刷新网页，确认配置提示消失，再运行：
+
+```sh
+DSH_HARNESS_EXPERIMENT_ROOT="$experiment_root" dsh-harness workspaces
+```
+
+控制队列位于 `<experimentRoot>.dsh-harness-queue`，默认新工作区建在 `<experimentRoot>.blind` 下。外部 CLI/MCP 与 Host 要指向同一实验根。
+
+### 让 Agent 配置实验根
+
+可以把下面这段交给有 Host 终端访问权限的 Agent，将示例路径换成自己的绝对路径：
+
+> 请在当前 DSH Web Host 配置 Harness Bridge。识别运行中的 Web profile 和实际 DSH_HOME，创建专用实验目录 /home/alice/dsh-bridge/experiment 和同级 .dsh-harness-queue 目录。备份该 profile 的 cordis.patch.yml，把 experimentRoot 合并到已有 harness-dsh-native 条目的 config 中，保留其他配置。如果没有覆盖条目，就向顶层数组添加一个同 ID 的配置覆盖。保存后沿用现有启动方式重启 Web Host，并用 dsh-harness workspaces 验证与 Host 共用的队列已可用。若宿主沙箱要求批准，按正常流程申请。
+
+已启动的普通 DSH 会话通常只对自己的工作区有写权限。如果它无法取得 Host 配置目录的写权限，请从有授权的 Host 终端执行这段任务。改实验根会切换到另一套控制队列和通知记录，改路径前先确认正在等待的后台任务。
+
+## Windows 桌面版安装
+
+在 Desktop 的「添加插件」输入 `harness-dsh-native@0.8.0`，或使用 Desktop 自带的命令：
+
+```powershell
+dsh plugin --profile desktop add harness-dsh-native@0.8.0
+npm install --global harness-dsh-native@0.8.0
+```
 
 ## 本地目录安装
 
@@ -30,7 +80,7 @@ npm install --global harness-dsh-native@0.7.1
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.7.1.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.8.0.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -51,10 +101,10 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.7.1.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.8.0.tgz).Path
 ```
 
-## 选择工作区
+## Windows 桌面版工作区配置
 
 创建一个专用工作区和一个同级队列目录。使用真实本地路径，避免网络共享、符号链接和目录联接。两个目录及父目录只允许可信用户访问。未配置时不会启动会话队列。
 
@@ -73,7 +123,7 @@ $env:DSH_HARNESS_EXPERIMENT_ROOT = $root
     experimentRoot: 'D:/Private/DshBridge/experiment'
 ```
 
-## 直接用自然语言委派
+## 可选的父子会话委派
 
 可信工作区可在上述 config 下添加 `allowWorkspaceParents: true`，保存后完全重启 DSH。默认关闭。开启后，配置的 experimentRoot 内启用 workspace-write 和 ask 的普通桌面对话也能委派，包括升级前已有的对话。该配置会授权这个工作区中的所有合格对话，不能在不可信项目上开启。子工作区与其他目录均不获授权。只需单个父会话时保留默认配置，用 create_parent。
 
@@ -83,7 +133,24 @@ $env:DSH_HARNESS_EXPERIMENT_ROOT = $root
 - 在已有工作区另开对话。指定 `existing:true` 和 folder，仅接受 blindRoot 下已登记的直接子目录。保留目录文件，不继承其他对话，不能视作干净盲测。
 - 继续以前的子对话。用 children 列出本父对话的绑定，再用 send 续聊，trace 和 result 可只读复查。
 
-## 子任务完成后自动唤醒
+## 普通会话后台派发与自动叫醒
+
+普通会话可直接用 `bridge_session` 的 `send` 或带文本的 `continue` 向同一 Host 的目标会话派发任务，传入 `notifyOnCompletion: true`。拿到 `dispatched` 后结束本轮。插件按 `requestId` 等目标轮结束，再于发起会话空闲时自动发起一轮通知。通知只包含会话和请求标识、轮次及状态，可用 `bridge_read_session` 核对结果和工具轨迹。发起会话可用 `list_notifications` 查看自己的待发通知，或用 `dismiss_notification` 加 `requestId` 撤销。通知保留 24 小时，在配置相同的 Host 重启后继续跟踪。
+
+普通 Web 或 Desktop 会话可以说「把这项任务交给‘查看上海天气’，派发后结束本轮。完成时自动叫醒本对话，汇报结果和调用轨迹」。Agent 可以先用 `list_sessions` 找到目标。如需新会话，先用 `create`。确认目标 ID 后调用 `bridge_session`：
+
+```json
+{
+  "op": "send",
+  "sessionId": "session-00000000-0000-4000-8000-000000000000",
+  "text": "查询上海天气并注明数据来源与时间",
+  "notifyOnCompletion": true
+}
+```
+
+用真实目标 ID 替换示例。目标与发起会话可分属同一 Host 的不同工作区，无需设置 `allowWorkspaceParents` 或创建父子绑定。收到 `dispatched` 后保留回执的 `requestId` 并结束本轮。完成通知会在原会话开启新一轮并使用模型额度。通知出现后，在「轨迹」可看到派发的 `bridge_session` 调用，以及按该请求读取结果的 `bridge_read_session` 调用。目标会话仍在运行或等审批时，通知继续等待。投递状态不明时，用原请求核对，避免重复提交。
+
+### 已有的父子工作流
 
 在已授权的父对话中说「在 test01 里开一个后台对话做任务，派发后结束本轮，做完自动回来汇报结果和调用链」。技能优先使用 `background:true`，原生工具保留同步兼容。插件监听完成事件，不需要父模型反复查询。通知会在原父对话启动一个新轮次，消耗模型额度。若存在待审批操作，先处理审批。
 
@@ -138,7 +205,7 @@ if (!$r.ok) { throw $r.error }
 
 ## MCP 接入
 
-MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mjs` 与 CLI 使用同一个文件队列和 Desktop Host，无须开 HTTP 端口。用 Node 24 启动，保持已配置的 Desktop 运行。将示例中的路径改为实际的插件入口和实验根目录。
+MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mjs` 与 CLI 使用 Desktop 或 Web Host 的同一个本地文件队列，无需给 MCP 另开 HTTP 端口。用 Node 24 启动，保持已配置的 Host 运行。将示例中的路径改为实际的插件入口和实验根目录。
 
 ```json
 {
@@ -180,7 +247,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.7.1 -Reinstall
+./scripts/update.ps1 -Tag v0.8.0 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -198,7 +265,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.7.1.tgz
+node scripts/check-package.mjs harness-dsh-native-0.8.0.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

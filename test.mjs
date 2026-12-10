@@ -128,6 +128,18 @@ test('history read reports missing sessions and does not read after cancellation
   assert.equal(reads, 1)
 })
 
+test('ordinary session creation reports the Host setup failure', async () => {
+  let tool
+  const agent = { session: { id: 'session-' + randomUUID() } }
+  const hint = 'configure experimentRoot and restart the Host'
+  registerSessionControl({
+    tools: { register(definition) { tool = definition } },
+    agents: new Map([[agent.session.id, agent]]),
+  }, undefined, () => hint)
+  const result = await tool.execute({ op: 'create', folder: 'new-workspace' }, { agent, signal: signal() })
+  assert.deepEqual(result, { status: 'creation_unavailable', error: hint })
+})
+
 test('ordinary sessions send, continue, inspect and cancel unrelated existing sessions by ID', async () => {
   let tool
   const caller = { session: { id: 'session-' + randomUUID() } }

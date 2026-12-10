@@ -1,6 +1,7 @@
-import { mkdir, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
-import { installWakeups } from './wake.mjs'
+import { installWakeups, notificationLimit, notificationWorkspace, validNotification, wakePrefix } from './wake.mjs'
 import { bindingStore } from './bindings.mjs'
 import { registerSkill } from './skill.mjs'
 import { traceTurn } from './trace.mjs'
@@ -18,6 +19,24 @@ const serviceNames = [
   'tools', 'agents', 'permissionPresets', 'sessionController', 'workingDirectory',
   'workspaceController', 'workspaceRegistry', 'agentDefaultModel', 'llm', 'sessionQuery', 'typertGateway',
 ]
+
+const setupHint = '请在 DSH Host 上创建专用实验目录和同级控制队列，在 profile 的 cordis.patch.yml 中设置 experimentRoot，或在启动时设置 DSH_HARNESS_EXPERIMENT_ROOT，然后重启 Host。'
+const setupIssues = {
+  missing: '尚未配置实验根目录 experimentRoot。',
+  experiment: '实验根目录不可用。请选择已存在、可写且不含符号链接的绝对路径。',
+  queue: '控制队列不可用。请确认实验根目录加 .dsh-harness-queue 后得到的同级目录已创建且可写。',
+  blind: '新工作区的父目录不可用。请检查 blindRoot，或确认可以创建并写入默认的同级 .blind 目录。',
+  controller: '实验目录初始化失败。请检查队列状态文件的访问权限以及 DSH Host 日志。',
+}
+
+function setupNotice(html, issue) {
+  // Only fixed strings are rendered. Local paths and exception details stay off the page.
+  const notice = `<details id="harness-dsh-native-setup" open style="position:fixed;z-index:1000;top:12px;right:12px;width:min(28rem,calc(100vw - 24px));box-sizing:border-box;padding:12px 16px;border:1px solid #a16207;border-radius:8px;background:#fffbeb;color:#422006;box-shadow:0 2px 12px #0002;font:14px/1.5 system-ui">
+  <summary style="cursor:pointer;font-weight:600">Harness Bridge 需要配置</summary>
+  <p style="margin:8px 0 0">${setupIssues[issue]} ${setupHint}</p>
+  </details>`
+  return html.replace(/<\/body\s*>/i, closing => notice + closing)
+}
 
 function acceptedPreset(permissions) {
   const preset = permissions.resolve('workspace-write')
@@ -45,6 +64,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
   const workspaceGrants = new Set()
   const { store, allowWorkspaceParents = false } = options
   const watches = new Map()
+  const notifications = new Map()
   const owners = new Map()
   const requests = new Map()
   const sessionIds = new Map()
@@ -75,6 +95,9 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
     }
     if (row.request) requests.set(row.id, row.request)
   }
+  for (const item of store?.notifications ?? []) {
+    if (validNotification(item, ctx)) notifications.set(item.requestId, item)
+  }
   async function save() {
     if (!store) return
     await store.save([...sessionIds].map(([id, binding]) => ({
@@ -82,7 +105,7 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
       workspaceGrant: workspaceGrants.has(id),
       owner: owners.get(id)?.id, request: requests.get(id), watch: watches.get(id),
       created: parents.get(id)?.created, sent: parents.get(id)?.sent,
-    })))
+    })), [...notifications.values()])
   }
 
   // 普通桌面对话须由操作者显式开启工作区授权。只认宿主的实时身份和工作区成员表。
@@ -129,17 +152,71 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
     return operation
   }
   const schedule = options.lifetime && installWakeups({
-    host: ctx, signal: options.lifetime, watches, owners, requests, serialize, checkSession, save,
+    host: ctx, signal: options.lifetime, watches, notifications, owners, requests, serialize, checkSession, save,
     permitted: session => acceptedPreset(permissionPresets) && permissionPresets.current(session) === 'workspace-write',
   })
   function execute(request, signal, requestId = randomUUID(), caller) {
     return serialize(() => dispatch(request, signal, requestId, caller))
   }
   execute.isParent = session => !!session && (!!parentOf(session) || !!eligible(session))
-  execute.ordinary = (request, signal) => serialize(() => ordinary(request, signal, randomUUID()))
+  execute.ordinary = (request, signal, caller) => serialize(() => ordinary(request, signal, randomUUID(), caller))
   return execute
 
-  async function ordinary(request, signal, requestId) {
+  async function ordinaryNotification(request, signal, requestId, caller) {
+    if (!schedule || !caller || agents.get(caller.id)?.session !== caller) {
+      return { status: 'notification_unavailable', error: '自动通知需要从发起会话的当前有效轮次提交。' }
+    }
+    if (request.op === 'list_notifications') {
+      return { status: 'ok', items: [...notifications.values()].filter(item =>
+        item.sourceId === caller.id && validNotification(item, ctx)).map(({ targetId: sessionId, requestId, createdAt }) =>
+        ({ sessionId, requestId, createdAt })) }
+    }
+    if (request.op === 'dismiss_notification') {
+      const item = notifications.get(request.requestId)
+      if (item?.sourceId !== caller.id) return { status: 'notification_unavailable' }
+      notifications.delete(request.requestId)
+      await save()
+      return { status: 'ok', requestId: request.requestId, dismissed: true }
+    }
+    const events = caller.snapshotEvents()
+    const last = events.findLast(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const sourceTurn = last?.type === 'turn/start' ? last.data.turn : undefined
+    const input = events.slice(events.indexOf(last) + 1)
+      .find(event => event.type === 'user/message' && event.data.source?.kind === 'user')
+    if (input?.data.content?.some(block => block.type === 'text' && block.text.startsWith(wakePrefix))) {
+      throw new Refusal('不能从自动通知派发新的后台任务')
+    }
+    const targetId = request.sessionId
+    const item = { requestId, sourceId: caller.id, sourceTurn, targetId, createdAt: Date.now(),
+      sourceWorkspaceId: notificationWorkspace(ctx, caller.id), targetWorkspaceId: notificationWorkspace(ctx, targetId) }
+    if (!validNotification(item, ctx)) throw new Refusal('自动通知需要同一 Host 的两个不同、未归档会话，以及发起会话的当前轮次')
+    for (const [id, value] of notifications) {
+      if (!validNotification(value, ctx)) notifications.delete(id)
+    }
+    if (notifications.size >= notificationLimit ||
+      [...notifications.values()].filter(value => value.sourceId === caller.id).length >= 4) {
+      throw new Refusal('待发通知已达上限，请等待完成或撤销原通知')
+    }
+    signal.throwIfAborted()
+    notifications.set(requestId, item)
+    try { await save() } catch (error) {
+      notifications.delete(requestId)
+      throw error
+    }
+    const value = await ordinary({ ...request, notifyOnCompletion: false }, signal, requestId)
+    if (value.status === 'accepted' || value.status === 'outcome_unknown') {
+      schedule(requestId)
+      return { ...value, status: value.status === 'accepted' ? 'dispatched' : value.status, wakePending: true }
+    }
+    notifications.delete(requestId)
+    await save()
+    return value
+  }
+
+  async function ordinary(request, signal, requestId, caller) {
+    if (request.notifyOnCompletion || ['list_notifications', 'dismiss_notification'].includes(request.op)) {
+      return await ordinaryNotification(request, signal, requestId, caller)
+    }
     if (request.op === 'create') return await dispatch(request, signal, requestId)
     // These operations use Host identities even for sessions created in the UI.
     const value = await controlSession(ctx, request, signal, requestId)
@@ -157,6 +234,9 @@ export function createController(ctx, experiment, blindRoot, options = {}) {
   async function dispatch(request, signal, requestId, caller) {
     signal.throwIfAborted()
     await checkDirectory(experiment)
+    if (request.notifyOnCompletion || ['list_notifications', 'dismiss_notification'].includes(request.op)) {
+      throw new Refusal('use bridge_session in the conversation that should receive the notification')
+    }
     if (!caller && controlOperations.includes(request.op)) {
       if (request.background !== undefined) throw new Refusal('background requires the parent tool')
       const { status, sessionId, ...value } = await ordinary(request, signal, requestId)
@@ -360,36 +440,55 @@ export async function prepareRoot(experiment, configured) {
 }
 
 export default function apply(ctx, config = {}) {
+  const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
+  const linux = process.platform === 'linux'
+  let startupIssue = configured ? undefined : 'missing'
   let ordinary
+  const reportIssue = issue => {
+    const message = 'harness-dsh-native: ' + setupIssues[issue] + ' ' + setupHint
+    // The DSH logger may not have a console exporter during Web startup.
+    if (linux) console.warn(message)
+    else ctx.logger.warn(message)
+  }
+  if (linux) {
+    ctx.inject(['webServer'], host => {
+      if (typeof host.webServer.tapIndex === 'function') {
+        host.effect(() => host.webServer.tapIndex(html => startupIssue ? setupNotice(html, startupIssue) : html))
+      }
+    })
+    if (startupIssue) reportIssue(startupIssue)
+  }
   ctx.inject(['skills'], host => registerSkill(host))
   ctx.inject(['commands', 'userQuestions'], host => registerUpdates(host))
   ctx.inject(['tools', 'agents', 'sessionQuery'], host => registerSessionRead(host))
   ctx.inject(['tools', 'agents', 'sessionController', 'sessionQuery', 'workspaceRegistry', 'workspaceController', 'typertGateway'],
-    host => registerSessionControl(host, () => ordinary))
+    host => registerSessionControl(host, () => ordinary, () => startupIssue
+      ? setupIssues[startupIssue] + ' ' + setupHint
+      : '实验目录正在初始化，请稍后重试或检查 DSH Host 日志。'))
   ctx.inject(['commands', 'agents', 'llm'], host => registerEffortCommand(host))
   ctx.inject(['tools', 'agents', 'llm', 'sessionController'], host => registerSessionModel(host))
-  const configured = config.experimentRoot || process.env.DSH_HARNESS_EXPERIMENT_ROOT
   if (!configured) return
   ctx.inject(serviceNames, (host) => {
     host.effect(() => {
       const stop = new AbortController()
+      let stage = 'experiment'
       const start = async () => {
         const experiment = await openDirectory(configured)
+        if (linux) await access(experiment.directory, constants.W_OK | constants.X_OK)
+        stage = 'queue'
         // 队列与实验目录并排，避免被实验会话的工作区写权限覆盖。
         const queue = await openQueue(experiment)
         if (!stop.signal.aborted) {
+          stage = 'blind'
           const blindRoot = await prepareRoot(experiment, config.blindRoot)
+          if (linux) await access(blindRoot.directory, constants.W_OK | constants.X_OK)
+          stage = 'controller'
           const store = await bindingStore(queue, experiment, blindRoot, host.workspaceRegistry)
           const execute = createController(host, experiment, blindRoot, {
             store, lifetime: stop.signal, allowWorkspaceParents: config.allowWorkspaceParents === true,
           })
           stop.signal.throwIfAborted()
-          ordinary = execute.ordinary
-          host.tools.register(childTool(execute, stop.signal), {
-            when: ({ agent }) => execute.isParent(agent?.session),
-          })
-          startQueue(queue, execute, stop.signal)
-          const { rename, writeFile } = await import('node:fs/promises')
+          stage = 'queue'
           const ready = join(queue.directory, 'ready-' + process.pid + '.txt')
           const temp = ready + '.' + randomUUID() + '.tmp'
           await checkDirectory(queue)
@@ -397,9 +496,21 @@ export default function apply(ctx, config = {}) {
           await checkDirectory(queue)
           stop.signal.throwIfAborted()
           await rename(temp, ready)
+          stop.signal.throwIfAborted()
+          stage = 'controller'
+          host.tools.register(childTool(execute, stop.signal), {
+            when: ({ agent }) => execute.isParent(agent?.session),
+          })
+          startQueue(queue, execute, stop.signal)
+          ordinary = execute.ordinary
+          startupIssue = undefined
         }
       }
-      void start().catch(() => host.logger.warn('harness-dsh-native: local queue unavailable'))
+      void start().catch(() => {
+        if (stop.signal.aborted) return
+        startupIssue = stage
+        reportIssue(stage)
+      })
       return () => {
         ordinary = undefined
         stop.abort()

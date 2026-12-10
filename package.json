@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "DSH Desktop and Web session control through native tools, CLI and stdio MCP",
   "keywords": ["dsh-plugin", "deepseek-harness", "mcp"],
   "license": "UNLICENSED",

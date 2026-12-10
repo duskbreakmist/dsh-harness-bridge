@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- Add request-scoped background dispatch and completion notifications between ordinary sessions on the same Host. Pending notifications can be listed or dismissed by their originating conversation and are restored after Host restart.
+- Report missing or unusable Linux experiment configuration at startup and in the Web UI. Document Web installation, agent-assisted Host configuration, and ordinary-session wake-ups.
+- Preserve Windows Desktop, CLI, MCP, and the existing parent-child delegation entry points.
+
 ## 0.7.1
 
 - Support DSH Web 0.2.1-rc.2, including session state, pending messages, and waits on hosts that predate `session/state`.

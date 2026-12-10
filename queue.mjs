@@ -32,12 +32,14 @@ const operations = {
   continue: ['op', 'sessionId'],
   rename: ['op', 'sessionId', 'title'],
   dismiss: ['op', 'sessionId'],
+  list_notifications: ['op'],
+  dismiss_notification: ['op', 'requestId'],
   cancel: ['op', 'sessionId'],
 }
 const optionalFields = {
   create: ['workspace', 'workspaceId', 'folder', 'existing', 'provider', 'model', 'reasoningEffort'],
-  send: ['background', 'mode'],
-  continue: ['text'],
+  send: ['background', 'mode', 'notifyOnCompletion'],
+  continue: ['text', 'notifyOnCompletion'],
   set_model: ['provider', 'model', 'reasoningEffort'],
   history: ['turn', 'requestId', 'offset'],
   trace: ['turn', 'requestId', 'offset'],
@@ -91,6 +93,12 @@ export function parseRequest(input) {
   }
   if (expected.includes('sessionId') && (typeof request.sessionId !== 'string' || !sessionId.test(request.sessionId))) {
     throw new Refusal('invalid session ID')
+  }
+  if (request.op === 'dismiss_notification' && (typeof request.requestId !== 'string' ||
+    !requestIdPattern.test(request.requestId))) throw new Refusal('invalid notification request ID')
+  if (Object.hasOwn(request, 'notifyOnCompletion') && (typeof request.notifyOnCompletion !== 'boolean' ||
+    (request.notifyOnCompletion && (request.mode === 'steer' || !request.text || request.background !== undefined)))) {
+    throw new Refusal('completion notifications require a queued message with text')
   }
   if (Object.hasOwn(request, 'workspace') && !validWorkspaceName(request.workspace)) throw new Refusal('invalid workspace name')
   if (Object.hasOwn(request, 'workspaceId') && !validModelId(request.workspaceId)) throw new Refusal('invalid workspace ID')
