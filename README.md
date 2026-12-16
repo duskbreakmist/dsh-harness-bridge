@@ -1,10 +1,21 @@
 # DSH Harness Bridge
 
-**[新 Agent 从这里开始](AGENT.md)**，内含可复制的提示词、工具参数和异常处理。普通会话可直接后台派发并自动叫醒。已有父子工作流仍可使用 `create_parent` 和 `bridge_child`。
+**让 DSH 自己（内部 Agent）或任意外部程序（CLI、脚本、MCP 客户端），都能直接创建、修改、读取 DeepSeek Harness 的对话与工作区。**
 
-从脚本创建 DeepSeek Harness 对话，发送任务，查看执行状态或取消当前轮次。对话由 DSH Host 创建，可以在桌面或网页版侧栏打开并查看实时回复。
+所有操作直接由 DSH Host 执行，对话与状态实时呈现在 DSH 桌面版或网页版侧栏中，无需手动复制粘贴。
 
-这是独立社区插件。兼容 DSH **>=0.2.1-rc.2**（已在 0.2.1-rc.2、0.2.2-rc.5 与 0.3.0-rc.2 验证），需要 Node.js 24。插件无运行时 npm 依赖，不监听网络端口。仅在可信的单用户 DSH Host 上使用。
+## 一眼看懂：它能做什么
+
+| 维度 | 核心能力 |
+| --- | --- |
+| **创建** | 在指定工作区或独立盲测目录新建对话、分叉（fork）已有对话、发起后台派发或父子会话委派 |
+| **修改** | 按 ID 向任意对话发送/续聊/取消当前轮次、后台派发并在完成后自动叫醒、编辑排队消息、重命名、切换模型与推理强度、置顶与归档 |
+| **读取** | 列出工作区与对话、搜索对话、查看实时运行状态与待发队列、读取对话历史与最终回复、等待指定请求完成 |
+| **接入方式** | **DSH 内部原生工具**（Agent 自控与跨会话协作） · **命令行**（`dsh-harness`） · **stdio MCP**（`dsh-harness-mcp`，可接入任意支持 MCP 的外部程序） |
+
+> **[新 Agent 从这里开始](AGENT.md)**：内含可直接复制的提示词、工具参数与异常处理说明。
+
+这是独立社区插件，兼容 DSH **>=0.2.1-rc.2**（已在 0.2.1-rc.2、0.2.2-rc.5 与 0.3.0-rc.2 验证），需要 Node.js 24。零运行时 npm 依赖，不监听网络端口，仅在可信的单用户 DSH Host 上使用。
 
 ## Linux 网页版安装与配置
 
@@ -12,20 +23,20 @@
 
 ```sh
 dsh --version
-dsh plugin --profile web add harness-dsh-native@0.8.1
+dsh plugin --profile web add harness-dsh-native@0.8.2
 ```
 
-也可从 [GitHub Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 `harness-dsh-native-0.8.1.tgz` 和 `SHA256SUMS`，在下载目录执行：
+也可从 [GitHub Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 `harness-dsh-native-0.8.2.tgz` 和 `SHA256SUMS`，在下载目录执行：
 
 ```sh
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/harness-dsh-native-0.8.1.tgz"
+dsh plugin --profile web add "$PWD/harness-dsh-native-0.8.2.tgz"
 ```
 
 把本地安装包留在稳定路径。通过 DSH「插件 → 添加插件」安装时，输入同一个包名或经过校验的本机包路径，确认插件已启用。外部 CLI/MCP 可另行安装同一 npm 包：
 
 ```sh
-npm install --global harness-dsh-native@0.8.1
+npm install --global harness-dsh-native@0.8.2
 ```
 
 在 Host 上创建实验根和同级控制队列。路径应是专用、可写且不含符号链接的绝对路径，目录及其父目录应由可信用户维护。
@@ -61,11 +72,11 @@ DSH_HARNESS_EXPERIMENT_ROOT="$experiment_root" dsh-harness workspaces
 
 ## Windows 桌面版安装
 
-在 Desktop 的「添加插件」输入 `harness-dsh-native@0.8.1`，或使用 Desktop 自带的命令：
+在 Desktop 的「添加插件」输入 `harness-dsh-native@0.8.2`，或使用 Desktop 自带的命令：
 
 ```powershell
-dsh plugin --profile desktop add harness-dsh-native@0.8.1
-npm install --global harness-dsh-native@0.8.1
+dsh plugin --profile desktop add harness-dsh-native@0.8.2
+npm install --global harness-dsh-native@0.8.2
 ```
 
 ## 本地目录安装
@@ -80,7 +91,7 @@ npm install --global harness-dsh-native@0.8.1
 ./scripts/install-local.ps1 -CheckOnly
 ./scripts/install-local.ps1 -Workspace (Join-Path $env:LOCALAPPDATA 'DshBridge/experiment')
 # 已配置工作区时省略 -Workspace
-./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.8.1.tgz -Offline
+./scripts/install-local.ps1 -Archive ./dist/harness-dsh-native-0.8.2.tgz -Offline
 ```
 
 -Offline 要求 pnpm 已有其他插件需要的缓存。-MigrateOnly 仅用于已登记插件且存在手工重复插入项时，保留工作区路径并将旧插入项转成配置覆盖。备份留在本机 DSH 主目录下的 bridge-backups，请妥善保护。
@@ -101,7 +112,7 @@ Set-Location dsh-harness-bridge
 也可以从 [Releases](https://github.com/duskbreakmist/dsh-harness-bridge/releases) 下载 tgz 和 SHA256SUMS，核对后用桌面 CLI 安装。请将下载包留在稳定的本机路径，包管理器可能需要重新读取。若已安装但未启用，在插件管理页启用此插件。
 
 ```powershell
-dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.8.1.tgz).Path
+dsh plugin --profile desktop add (Resolve-Path ./harness-dsh-native-0.8.2.tgz).Path
 ```
 
 ## Windows 桌面版工作区配置
@@ -247,7 +258,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```powershell
 ./scripts/update.ps1 -CheckOnly
 ./scripts/update.ps1
-./scripts/update.ps1 -Tag v0.8.1 -Reinstall
+./scripts/update.ps1 -Tag v0.8.2 -Reinstall
 ./scripts/update.ps1 -Tag v0.1.0 -AllowDowngrade
 ```
 
@@ -265,7 +276,7 @@ MCP 客户端通过子进程的标准输入和标准输出连接。`mcp_stdio.mj
 ```sh
 npm test
 npm pack --ignore-scripts
-node scripts/check-package.mjs harness-dsh-native-0.8.1.tgz
+node scripts/check-package.mjs harness-dsh-native-0.8.2.tgz
 ```
 
 测试只用临时目录和模拟宿主，不请求模型。发布规则见 [RELEASING.md](RELEASING.md)。项目公开可读，尚未授予开源许可。

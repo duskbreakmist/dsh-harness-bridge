@@ -1,7 +1,7 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.8.1",
-  "description": "DSH Desktop and Web session control through native tools, CLI and stdio MCP",
+  "version": "0.8.2",
+  "description": "Let DSH itself or any external program (CLI, scripts, MCP) create, modify, and read DeepSeek Harness conversations and workspaces.",
   "keywords": ["dsh-plugin", "deepseek-harness", "mcp"],
   "license": "UNLICENSED",
   "repository": {

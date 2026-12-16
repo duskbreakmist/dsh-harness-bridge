@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2
+
+- Rewrite the README overview and package description to clearly present core capabilities at a glance: creating, modifying, and reading DSH conversations and workspaces from inside DSH or any external program (CLI, scripts, stdio MCP).
+
 ## 0.8.1
 
 - Declare `engines.dsh` as `>=0.2.1-rc.2` so DSH 0.3.0-rc.2 and future DSH releases can install and upgrade without blocking on exact host version pins.
