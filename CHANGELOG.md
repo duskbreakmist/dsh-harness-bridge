@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- Declare `engines.dsh` as `>=0.2.1-rc.2` so DSH 0.3.0-rc.2 and future DSH releases can install and upgrade without blocking on exact host version pins.
+- Update the Windows installer, updater, and `/bridge-update` compatibility checks to evaluate SemVer ranges instead of exact string lists.
+
 ## 0.8.0
 
 - Add request-scoped background dispatch and completion notifications between ordinary sessions on the same Host. Pending notifications can be listed or dismissed by their originating conversation and are restored after Host restart.

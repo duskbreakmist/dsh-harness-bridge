@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { childTool, readResult } from './child.mjs'
-import { registerUpdates, newer } from './updates.mjs'
+import { registerUpdates, newer, satisfiesDshRange, compatibleDshRange } from './updates.mjs'
 import { readSessionState, registerSessionRead } from './session_read.mjs'
 import { registerSessionControl } from './session_control.mjs'
 import { registerEffortCommand, registerSessionModel } from './model_selection.mjs'
@@ -630,4 +630,19 @@ test('update requires explicit approval of a stable newer release', async () => 
   target = '0.0.1'
   await invoke()
   assert.equal(count, 1)
+})
+
+test('DSH engine range accepts current and future releases from 0.2.1-rc.2 onward', () => {
+  assert.equal(satisfiesDshRange('0.2.1-rc.2', '>=0.2.1-rc.2'), true)
+  assert.equal(satisfiesDshRange('0.2.2-rc.5', '>=0.2.1-rc.2'), true)
+  assert.equal(satisfiesDshRange('0.3.0-rc.2', '>=0.2.1-rc.2'), true)
+  assert.equal(satisfiesDshRange('0.4.0-alpha.1', '>=0.2.1-rc.2'), true)
+  assert.equal(satisfiesDshRange('1.0.0', '>=0.2.1-rc.2'), true)
+  assert.equal(satisfiesDshRange('0.2.1-alpha.1', '>=0.2.1-rc.2'), false)
+  assert.equal(satisfiesDshRange('0.2.0', '>=0.2.1-rc.2'), false)
+  assert.equal(satisfiesDshRange('0.2.2-rc.5', '0.2.1-rc.2 || 0.2.2-rc.5'), true)
+  assert.equal(satisfiesDshRange('0.3.0-rc.2', '0.2.1-rc.2 || 0.2.2-rc.5'), false)
+  assert.equal(compatibleDshRange('0.2.1-rc.2 || 0.2.2-rc.5', '>=0.2.1-rc.2'), true)
+  assert.equal(compatibleDshRange('>=0.2.1-rc.2', '>=0.2.1-rc.2'), true)
+  assert.equal(compatibleDshRange('>=0.2.1-rc.2', '>=0.3.0-rc.2'), false)
 })

@@ -10,6 +10,94 @@ const cwd = fileURLToPath(new URL('.', import.meta.url))
 const installed = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
 const stable = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/
 
+const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+function parseSemver(input) {
+  const match = semverPattern.exec(String(input ?? '').trim())
+  if (!match) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] ? match[4].split('.').map(part => (/^\d+$/.test(part) ? Number(part) : part)) : [],
+  }
+}
+
+function compareSemver(left, right) {
+  for (const key of ['major', 'minor', 'patch']) {
+    if (left[key] !== right[key]) return left[key] > right[key] ? 1 : -1
+  }
+  const a = left.pre
+  const b = right.pre
+  if (a.length === 0 && b.length === 0) return 0
+  if (a.length === 0) return 1
+  if (b.length === 0) return -1
+  const len = Math.max(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    if (i >= a.length) return -1
+    if (i >= b.length) return 1
+    if (a[i] === b[i]) continue
+    if (typeof a[i] === 'number' && typeof b[i] === 'number') return a[i] > b[i] ? 1 : -1
+    if (typeof a[i] === 'number') return -1
+    if (typeof b[i] === 'number') return 1
+    return a[i] > b[i] ? 1 : -1
+  }
+  return 0
+}
+
+function satisfiesComparator(ver, token) {
+  if (token === '*') return true
+  const match = /^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(token)
+  if (!match) return false
+  const op = match[1] || '='
+  const target = parseSemver(match[2])
+  if (!target) return false
+  const cmp = compareSemver(ver, target)
+  if (op === '=') return cmp === 0
+  if (op === '>=') return cmp >= 0
+  if (op === '<=') return cmp <= 0
+  if (op === '>') return cmp > 0
+  if (op === '<') return cmp < 0
+  if (op === '^') {
+    if (cmp < 0) return false
+    const upper = target.major > 0
+      ? { major: target.major + 1, minor: 0, patch: 0, pre: [0] }
+      : target.minor > 0
+        ? { major: 0, minor: target.minor + 1, patch: 0, pre: [0] }
+        : { major: 0, minor: 0, patch: target.patch + 1, pre: [0] }
+    return compareSemver(ver, upper) < 0
+  }
+  if (op === '~') {
+    if (cmp < 0) return false
+    const upper = { major: target.major, minor: target.minor + 1, patch: 0, pre: [0] }
+    return compareSemver(ver, upper) < 0
+  }
+  return false
+}
+
+export function satisfiesDshRange(version, range) {
+  const ver = parseSemver(version)
+  if (!ver || typeof range !== 'string' || !range.trim()) return false
+  const branches = range.split('||').map(part => part.trim())
+  if (branches.some(branch => !branch)) return false
+  return branches.some(branch => branch.split(/\s+/).every(token => satisfiesComparator(ver, token)))
+}
+
+export function compatibleDshRange(currentRange, nextRange) {
+  if (typeof currentRange !== 'string' || typeof nextRange !== 'string' || !currentRange.trim() || !nextRange.trim()) {
+    return false
+  }
+  const branches = currentRange.split('||').map(part => part.trim())
+  if (branches.some(branch => !branch)) return false
+  return branches.every(branch => {
+    const tokens = branch.split(/\s+/)
+    const anchor = tokens.find(token => /^(>=|=|\^|~)?[0-9]/.test(token))
+    if (!anchor) return nextRange.trim() === '*'
+    const version = anchor.replace(/^(>=|=|\^|~)/, '')
+    return satisfiesDshRange(version, nextRange)
+  })
+}
+
 export function newer(target, current) {
   if (!stable.test(target) || !stable.test(current)) throw Error('invalid stable version')
   const parts = current.split('.').map(Number)
@@ -49,9 +137,8 @@ async function upgrade(target, signal) {
   const sha = await git('rev-parse', '--verify', 'FETCH_HEAD^{commit}')
   if (!/^[0-9a-f]{40}$/.test(sha)) throw Error('invalid commit')
   const pkg = JSON.parse(await git('show', sha + ':package.json'))
-  const supported = new Set((pkg.engines?.dsh ?? '').split('||').map(version => version.trim()))
   if (pkg.name !== installed.name || pkg.version !== target ||
-      !installed.engines.dsh.split('||').every(version => supported.has(version.trim()))) throw Error('incompatible package')
+      !compatibleDshRange(installed.engines?.dsh, pkg.engines?.dsh)) throw Error('incompatible package')
   await verify()
   await git('merge', '--ff-only', sha)
   if (await git('rev-parse', 'HEAD') !== sha) throw Error('unexpected checkout')

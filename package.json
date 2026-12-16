@@ -1,6 +1,6 @@
 {
   "name": "harness-dsh-native",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "DSH Desktop and Web session control through native tools, CLI and stdio MCP",
   "keywords": ["dsh-plugin", "deepseek-harness", "mcp"],
   "license": "UNLICENSED",
@@ -16,7 +16,7 @@
   },
   "engines": {
     "node": "^24.0.0",
-    "dsh": "0.2.1-rc.2 || 0.2.2-rc.5"
+    "dsh": ">=0.2.1-rc.2"
   },
   "files": [
     "cordis.patch.yml",

@@ -1,6 +1,6 @@
 # 版本发布
 
-版本采用 SemVer。0.x 期间不兼容改动提升次版本，修复提升补丁版本。插件和命令行共用 package.json 中的版本。只有经过实际宿主验证的 DSH 版本才写入 engines.dsh。不要复用已有标签或替换旧版发布物。
+版本采用 SemVer。0.x 期间不兼容改动提升次版本，修复提升补丁版本。插件和命令行共用 package.json 中的版本。engines.dsh 使用经实际宿主验证的最低兼容 SemVer 范围（如 `>=0.2.1-rc.2`），避免 DSH 常规升级被拦截。不要复用已有标签或替换旧版发布物。
 
 1. 更新版本、变更记录、兼容声明与安装示例。用 Node 24 执行 npm test，复核维护者身份与公开文件。
 2. 在干净检出中运行 npm pack --ignore-scripts。使用 node scripts/check-package.mjs 加包路径检查清单及字节内容，审查归档不含私人数据。

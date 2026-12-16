@@ -10,6 +10,43 @@ param(
     [string] $Workspace
 )
 $ErrorActionPreference = 'Stop'
+function Test-DshVersionRange {
+    param([string]$Version, [string]$Range)
+    if ([string]::IsNullOrWhiteSpace($Version) -or [string]::IsNullOrWhiteSpace($Range)) { return $false }
+    try { $ver = [semver]$Version.Trim() } catch { return $false }
+    foreach ($branch in ($Range -split '\|\|')) {
+        $trimmed = $branch.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { return $false }
+        $matched = $true
+        foreach ($token in ($trimmed -split '\s+')) {
+            if ($token -eq '*') { continue }
+            if ($token -notmatch '^(>=|<=|>|<|=|\^|~)?(.+)$') { $matched = $false; break }
+            $op = if ($Matches[1]) { $Matches[1] } else { '=' }
+            try { $target = [semver]$Matches[2] } catch { $matched = $false; break }
+            $ok = switch ($op) {
+                '='  { $ver -eq $target }
+                '>=' { $ver -ge $target }
+                '<=' { $ver -le $target }
+                '>'  { $ver -gt $target }
+                '<'  { $ver -lt $target }
+                '^'  {
+                    $upper = if ($target.Major -gt 0) { [semver]"$($target.Major + 1).0.0-0" }
+                        elseif ($target.Minor -gt 0) { [semver]"0.$($target.Minor + 1).0-0" }
+                        else { [semver]"0.0.$($target.Patch + 1)-0" }
+                    ($ver -ge $target) -and ($ver -lt $upper)
+                }
+                '~'  {
+                    $upper = [semver]"$($target.Major).$($target.Minor + 1).0-0"
+                    ($ver -ge $target) -and ($ver -lt $upper)
+                }
+                default { $false }
+            }
+            if (!$ok) { $matched = $false; break }
+        }
+        if ($matched) { return $true }
+    }
+    return $false
+}
 $repo = Split-Path $PSScriptRoot
 $homeDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
 $profileDir = Join-Path $homeDir 'profiles/desktop'
@@ -38,7 +75,7 @@ $hash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvar
 if ($Sha256 -and $hash -ne $Sha256) { throw 'Checksum mismatch.' }
 $pkg = tar -xOf $Archive package/package.json | ConvertFrom-Json
 if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -notmatch '^\d+\.\d+\.\d+$' -or
-    (([string]$pkg.engines.dsh -split '\|\|').Trim() -cnotcontains $version) -or $pkg.dsh.bundle.patch -cne './cordis.patch.yml') {
+    !(Test-DshVersionRange -Version $version -Range ([string]$pkg.engines.dsh)) -or $pkg.dsh.bundle.patch -cne './cordis.patch.yml') {
     throw 'Unexpected package or incompatible DSH version.'
 }
 $metadata = Get-Content -LiteralPath $profileJson -Raw | ConvertFrom-Json

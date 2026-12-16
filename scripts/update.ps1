@@ -8,6 +8,43 @@ param(
     [switch] $AllowDowngrade
 )
 $ErrorActionPreference = 'Stop'
+function Test-DshVersionRange {
+    param([string]$Version, [string]$Range)
+    if ([string]::IsNullOrWhiteSpace($Version) -or [string]::IsNullOrWhiteSpace($Range)) { return $false }
+    try { $ver = [semver]$Version.Trim() } catch { return $false }
+    foreach ($branch in ($Range -split '\|\|')) {
+        $trimmed = $branch.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { return $false }
+        $matched = $true
+        foreach ($token in ($trimmed -split '\s+')) {
+            if ($token -eq '*') { continue }
+            if ($token -notmatch '^(>=|<=|>|<|=|\^|~)?(.+)$') { $matched = $false; break }
+            $op = if ($Matches[1]) { $Matches[1] } else { '=' }
+            try { $target = [semver]$Matches[2] } catch { $matched = $false; break }
+            $ok = switch ($op) {
+                '='  { $ver -eq $target }
+                '>=' { $ver -ge $target }
+                '<=' { $ver -le $target }
+                '>'  { $ver -gt $target }
+                '<'  { $ver -lt $target }
+                '^'  {
+                    $upper = if ($target.Major -gt 0) { [semver]"$($target.Major + 1).0.0-0" }
+                        elseif ($target.Minor -gt 0) { [semver]"0.$($target.Minor + 1).0-0" }
+                        else { [semver]"0.0.$($target.Patch + 1)-0" }
+                    ($ver -ge $target) -and ($ver -lt $upper)
+                }
+                '~'  {
+                    $upper = [semver]"$($target.Major).$($target.Minor + 1).0-0"
+                    ($ver -ge $target) -and ($ver -lt $upper)
+                }
+                default { $false }
+            }
+            if (!$ok) { $matched = $false; break }
+        }
+        if ($matched) { return $true }
+    }
+    return $false
+}
 $repo = 'duskbreakmist/dsh-harness-bridge'
 $package = 'harness-dsh-native'
 $homeDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $HOME '.dsh' }
@@ -50,7 +87,7 @@ if ($sourceSpec -like 'link:*') {
     if ($LASTEXITCODE) { throw 'Cannot fetch release.' }
     $next = git -C $source show FETCH_HEAD:package.json | ConvertFrom-Json
     if ($LASTEXITCODE -or $next.version -cne $target -or $next.name -cne $package -or
-        (([string]$next.engines.dsh -split '\|\|').Trim() -cnotcontains $version)) { throw 'Invalid target.' }
+        !(Test-DshVersionRange -Version $version -Range ([string]$next.engines.dsh))) { throw 'Invalid target.' }
     git -C $source merge --ff-only FETCH_HEAD
     if ($LASTEXITCODE -or (Get-Content $manifest -Raw | ConvertFrom-Json).version -ne $target) { throw 'Linked update incomplete.' }
     Write-Output "Updated linked checkout to $Tag. Run scripts/reload-local.ps1 if Desktop is open."
@@ -73,7 +110,7 @@ if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) 
 if ($asset[0].digest -and $asset[0].digest -ne "sha256:$expected") { throw 'GitHub digest mismatch.' }
 $pkg = tar -xOf $download package/package.json | ConvertFrom-Json
 if ($LASTEXITCODE -or $pkg.name -cne $package -or $pkg.version -cne $target -or
-    (([string]$pkg.engines.dsh -split '\|\|').Trim() -cnotcontains $version)) {
+    !(Test-DshVersionRange -Version $version -Range ([string]$pkg.engines.dsh))) {
     throw 'Package identity or exact DSH version mismatch.'
 }
 & (Join-Path $PSScriptRoot 'install-local.ps1') -Archive $download -Sha256 $expected -AllowDowngrade:$AllowDowngrade
